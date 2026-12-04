@@ -2842,7 +2842,7 @@ fn query_terms(query: &str) -> Vec<String> {
     terms
 }
 
-fn is_cjk(character: char) -> bool {
+const fn is_cjk(character: char) -> bool {
     matches!(character as u32,
         0x3400..=0x4DBF      // CJK 扩展 A
         | 0x4E00..=0x9FFF    // CJK 基本区
