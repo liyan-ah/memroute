@@ -49,7 +49,21 @@ description: 初始化 Agent workspace，建立知识分层、任务空间和 Me
 
 1. 确认 collection 根目录、workspace 名称、初始任务、环境、风险边界和允许的跨 workspace 关系；信息缺失时询问用户。
 2. 创建每个 workspace 的 `memory/`、`tasks/`、`scripts/`，以及初始任务的同名 `tasks/<task-name>/`、`scripts/<task-name>/`。
-3. 创建简短的 `AGENTS.md`，其中至少包含对象约束、行为指引、L0--L3、知识导航、跨 workspace 边界和代码引用要求。
+3. 创建简短的 `AGENTS.md`，其中至少包含以下七个二级标题，表头逐字一致，不得改名或合并：
+
+   | 必需二级标题 | 内容要求 |
+   |---|---|
+   | `## 对象约束` | 本 workspace 管什么、不管什么 |
+   | `## 行为指引` | 开工前先定归属、未经真实验收不得声称完成等硬规则 |
+   | `## L0--L3` | 知识分层与按需加载策略 |
+   | `## 知识导航` | 路由表，每行一个主题 → L2 文件 → L3 核验边界（写法见下） |
+   | `## 跨 workspace 边界` | 哪些内容只按路径引用、哪些允许 `--include-workspace` |
+   | `## 代码引用要求` | 引用文件、章节、行号与命令输出的规范 |
+   | `## MemRoute 使用` | 命令模板、feedback 五档判定表、指标口径（见“任务开始流程”） |
+
+   “简短”只约束规则正文；`## 知识导航` 与 `## MemRoute 使用` 属操作约定，允许带表格与命令块，不得因精简而省略。
+
+   **路由表只认 `## 知识导航`**：MemRoute 仅把表头逐字等于 `## 知识导航` 的二级标题下的表格解析为 `route` 索引行（见 `src/main.rs` 的 `parse_navigation_rows`）。不得使用 `## 知识导航补充`、`## 导航` 之类的变体，也不得把路由表放到其他章节——这些表格只会被当作 `stable_fact` 正文索引，不产生路由行，`audit` 与 `impact` 也看不到。
 4. 在 `<collection-root>/memroute.toml` 注册每个 workspace；根 `.gitignore` 必须忽略 `.memroute/`。
 5. 只在已有可复用且可追溯事实时建立 `memory/` 内容；不要为占位创建空知识文件。
 6. 在 `tasks/<task-name>/task.md` 记录目标、拆解、环境、风险边界和已加载知识。
@@ -102,7 +116,24 @@ MemRoute 默认在 `<collection-root>/.memroute/events.jsonl` 追加本地 JSONL
 memroute --root <collection-root> feedback --request-id <request-id> --chunk-id <chunk-id-1> --chunk-id <chunk-id-2> --outcome used --json
 ```
 
-`outcome` 可为 `used`、`background`、`rejected`、`needs-l3`；在因缺少 L3 authority 或其他安全边界而停止执行时，使用 `--outcome blocked` 且不带 `--chunk-id`。反馈只能引用该 `request_id` 的 L2/L3 候选，不可写解释文本或来源原文。事件为本地 append-only JSONL，CLI 已串行化并发写入。
+`outcome` 可为 `used`、`background`、`rejected`、`needs-l3`、`blocked`，判定口径如下：
+
+| outcome | 何时用 |
+|---|---|
+| `used` | 读了候选源文件后，其内容直接支撑了本次改动或结论 |
+| `rejected` | 读了候选但未采用（不相关、过期或有更权威来源） |
+| `background` | 只作背景/素材，未直接支撑改动 |
+| `needs-l3` | 候选不足以判断，必须下钻 L3（源文件、命令输出、官方文档） |
+| `blocked` | 检索或工具链本身不可用，或安全边界要求停止执行 |
+
+**所有 outcome 都必须至少带一个 `--chunk-id`（含 `needs-l3` 与 `blocked`）**，CLI 会拒绝没有 chunk-id 的 feedback。仅当该次 `route` 的 `l2_context` 与 `l3_authorities` 都为空时，才允许带任意占位字符串记 `blocked`。反馈只能引用该 `request_id` 的 L2/L3 候选，不可写解释文本或来源原文。事件为本地 append-only JSONL，CLI 已串行化并发写入。
+
+`chunk_id` 在终端里常被截断，直接抄写会得到 `feedback chunk IDs were not returned by route request` 报错。建议把 `route` 的整个 JSON 重定向到任务目录下的文件，再用脚本提取完整 ID：
+
+```bash
+memroute --root <collection-root> route "..." --workspace <workspace> --limit 3 --json > tasks/<task-name>/route-<request-id>.json
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["request_id"]); [print(c["chunk_id"]) for c in d.get("l2_context",[])]' tasks/<task-name>/route-<request-id>.json
+```
 
 ## 任务开始流程
 
@@ -117,7 +148,7 @@ memroute --root <collection-root> route "<task-summary>" --workspace <workspace>
 4. 仅当所属 workspace 的知识导航明确允许时，附加 `--include-workspace <workspace>` 扩大范围。
 5. 按路由输出中的 `path`、`heading_path` 与行号读取源内容；稳定事实和操作手册优先于任务经历。
 6. 涉及生产变更、权限、删除、迁移、数据一致性或其他高风险行为时，必须添加 `--risk high`，并读取返回的 L3 authority 入口、核验原始系统后再执行。
-7. 在 `task.md` 的“已加载知识”记录实际采用的文件路径、章节/行号和 L3 核验来源；仅为实际判断过的 route 候选按本节的 request/chunk 归属规则使用 `feedback` 回填 `used`、`background`、`rejected`、`needs-l3` 或无候选的 `blocked`。
+7. 在 `task.md` 的“已加载知识”记录实际采用的文件路径、章节/行号和 L3 核验来源；每次 `route` 返回 `request_id` 后**本轮必须回填一次** `feedback`（按上节五档口径），在 `task.md` 记录对应的 `request_id` 与 outcome。一次 route 都没回填视为任务未完成。
 
 ## 知识维护流程
 
@@ -125,6 +156,15 @@ memroute --root <collection-root> route "<task-summary>" --workspace <workspace>
 - 修改长期知识或知识导航后，执行 `impact <workspace>/<path> --json`，检查受影响的索引片段和路由。
 - 定期或实质更新后执行 `audit --json`，检查导航断链、无人路由的长期知识和规模阈值。
 - 任务结束后执行 `review --workspace <workspace> --task <task-name> --json`；该命令只提出候选，必须由人工确认可复用性、正确性和权威来源后，才更新 `memory/` 或 `AGENTS.md`。
+
+### AGENTS.md 自检
+
+初始化完成和每次修改 `AGENTS.md` 后逐项核对，`audit` 不检查这些项，只能手工或脚本核对：
+
+1. 七个必需二级标题全部存在且逐字一致：`## 对象约束`、`## 行为指引`、`## L0--L3`、`## 知识导航`、`## 跨 workspace 边界`、`## 代码引用要求`、`## MemRoute 使用`。写成“知识分层（L0--L3）”“代码与命令引用要求”这类近似名都算缺失。
+2. 所有路由表都位于 `## 知识导航` 之下；全文不得出现 `## 知识导航补充` 等变体表头承载路由行。
+3. `## MemRoute 使用` 至少含：`index` / `route` / `feedback` 命令模板、五档 outcome 判定表、以及“所有 outcome 都要 `--chunk-id`”的实测限制。
+4. `memory/` 每新增一个文件，同步在 `## 知识导航` 补一行，再跑 `index` 与 `audit --json`，确认没有 `un_routed_memory_files`。
 
 ### 执行记录分析
 
