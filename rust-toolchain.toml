@@ -1,0 +1,15 @@
+[toolchain]
+# Rust 工具链版本：**固定到具体版本**，保证本地开发与 CI/Hulk 构建完全一致
+# （构建机 `.cd/pre-install.sh` 读取本文件的 channel 安装同一版本）。
+#
+# 版本约定（见本仓库 AGENTS.md 第一节「Rust 工具链与版本约定」）：
+#   - 日常开发**跟随 stable 最新版**；
+#   - 仓库对外发布前，把 channel 钉到当时的 stable 版本号（本文件当前为 1.100.1）。
+#   - 升级流程：本地 `rustup update stable` → `rustup toolchain install <新版本>` →
+#     修改本文件的 channel → 执行 `./scripts/check-rust-toolchain.sh` 确认对齐。
+#
+# 升级到新版本时注意：stable 前移会引入新的 deny-by-default lint，
+# 可能让原本通过的 `cargo clippy -- -D warnings` 失败。本仓库 `.ci/check.sh`
+# 因此把 clippy 设为「报告但不阻断」（CLIPPY_STRICT=1 可切严格），只对 fmt 与 test 阻断。
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
