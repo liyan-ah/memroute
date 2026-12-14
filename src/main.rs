@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
+    fmt::Write as _,
     fs,
     io::Write,
     path::{Component, Path, PathBuf},
@@ -199,6 +200,16 @@ struct FeedbackArgs {
     /// Opaque chunk identifier returned in `l2_context` or `l3_authorities`. Repeat as needed.
     #[arg(long = "chunk-id")]
     chunk_ids: Vec<String>,
+
+    /// Read additional chunk identifiers from a file instead of copying them
+    /// by hand (one per line; blank lines and '#' comments are ignored).
+    #[arg(long = "chunk-ids-file", value_name = "PATH")]
+    chunk_ids_file: Option<PathBuf>,
+
+    /// Reference candidates by 1-based rank in `l2_context` (bare `N`) or in
+    /// `l3_authorities` (`l3:N`). Comma-separated values are allowed.
+    #[arg(long = "chunk-index", value_name = "LIST")]
+    chunk_index: Option<String>,
 
     /// How the caller used the routed candidates.
     #[arg(long, value_enum)]
@@ -1841,7 +1852,14 @@ fn feedback_command(args: FeedbackArgs, event_log: Option<&EventLog>) -> Result<
         "feedback requires the local event log; omit `--no-event-log` and use the same `--event-log` path as route",
     )?;
     let route_event = event_log.route_event(&args.request_id)?;
-    let accepted_chunk_ids = validate_feedback_chunks(&route_event, args.outcome, args.chunk_ids)?;
+    let mut chunk_ids = args.chunk_ids;
+    if let Some(path) = args.chunk_ids_file {
+        chunk_ids.extend(read_chunk_ids_file(&path)?);
+    }
+    if let Some(index_spec) = args.chunk_index {
+        chunk_ids.extend(resolve_chunk_indexes(&route_event, &index_spec)?);
+    }
+    let accepted_chunk_ids = validate_feedback_chunks(&route_event, args.outcome, chunk_ids)?;
     event_log.append(&FeedbackEvent {
         schema_version: 1,
         event_type: "route_feedback".to_owned(),
@@ -1882,16 +1900,124 @@ fn validate_feedback_chunks(
         .cloned()
         .collect::<Vec<_>>();
     if !invalid_chunk_ids.is_empty() {
-        bail!(
-            "feedback chunk IDs were not returned by route request `{}`: {}",
+        let mut message = format!(
+            "feedback chunk IDs were not returned by route request `{}`: {}\n",
             route_event.request_id,
             invalid_chunk_ids.join(", ")
         );
+        message.push_str(
+            "available candidates from this route (1-based rank; reference them with --chunk-index N or l3:N):\n",
+        );
+        for candidate in &route_event.l2_context {
+            let _ = writeln!(
+                message,
+                "  l2 rank={} kind={} {}",
+                candidate.rank, candidate.kind, candidate.chunk_id
+            );
+        }
+        for candidate in &route_event.l3_authorities {
+            let _ = writeln!(
+                message,
+                "  l3 rank={} kind={} {}",
+                candidate.rank, candidate.kind, candidate.chunk_id
+            );
+        }
+        for bad in &invalid_chunk_ids {
+            if let Some((distance, label, chunk_id)) = nearest_candidate(bad, route_event)
+                && distance <= 3
+            {
+                let _ = writeln!(
+                    message,
+                    "  nearest candidate for `{bad}`: {label} {chunk_id} (edit distance {distance})"
+                );
+            }
+        }
+        bail!(message.trim_end().to_owned());
     }
 
     chunk_ids.sort();
     chunk_ids.dedup();
     Ok(chunk_ids)
+}
+
+fn read_chunk_ids_file(path: &Path) -> Result<Vec<String>> {
+    let raw = fs::read_to_string(path)
+        .with_context(|| format!("read chunk ids file {}", path.display()))?;
+    Ok(raw
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_owned)
+        .collect())
+}
+
+fn resolve_chunk_indexes(route_event: &RouteInvocationEvent, spec: &str) -> Result<Vec<String>> {
+    let mut resolved = Vec::new();
+    for item in spec.split(',') {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let (candidates, number) = item
+            .strip_prefix("l3:")
+            .map(|rest| (&route_event.l3_authorities, rest))
+            .or_else(|| {
+                item.strip_prefix("l2:")
+                    .map(|rest| (&route_event.l2_context, rest))
+            })
+            .unwrap_or((&route_event.l2_context, item));
+        let rank: usize = number.trim().parse().with_context(|| {
+            format!("invalid chunk index `{number}`; expected a 1-based rank or l3:<rank>")
+        })?;
+        let candidate = candidates
+            .iter()
+            .find(|candidate| candidate.rank == rank)
+            .with_context(|| {
+                format!("chunk index {rank} not found among this route's candidates")
+            })?;
+        resolved.push(candidate.chunk_id.clone());
+    }
+    Ok(resolved)
+}
+
+fn edit_distance(left: &str, right: &str) -> usize {
+    let left = left.chars().collect::<Vec<_>>();
+    let right = right.chars().collect::<Vec<_>>();
+    let mut previous = (0..=right.len()).collect::<Vec<_>>();
+    let mut current = vec![0usize; right.len() + 1];
+    for i in 1..=left.len() {
+        current[0] = i;
+        for j in 1..=right.len() {
+            let substitution = usize::from(left[i - 1] != right[j - 1]);
+            current[j] = (previous[j] + 1)
+                .min(current[j - 1] + 1)
+                .min(previous[j - 1] + substitution);
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[right.len()]
+}
+
+fn nearest_candidate(
+    bad: &str,
+    route_event: &RouteInvocationEvent,
+) -> Option<(usize, &'static str, String)> {
+    let mut best: Option<(usize, &'static str, String)> = None;
+    for (label, candidates) in [
+        ("l2", &route_event.l2_context),
+        ("l3", &route_event.l3_authorities),
+    ] {
+        for candidate in candidates {
+            let distance = edit_distance(bad, &candidate.chunk_id);
+            if best
+                .as_ref()
+                .is_none_or(|(current, _, _)| distance < *current)
+            {
+                best = Some((distance, label, candidate.chunk_id.clone()));
+            }
+        }
+    }
+    best
 }
 
 fn event_log_for_cli(root: &Path, cli: &Cli) -> Option<EventLog> {
@@ -3652,5 +3778,115 @@ mod tests {
             2,
         );
         assert_eq!(ranked[0].kind, "stable_fact");
+    }
+
+    fn test_route_event() -> RouteInvocationEvent {
+        RouteInvocationEvent {
+            schema_version: 1,
+            event_type: "route_invoked".to_owned(),
+            timestamp_epoch_millis: 1,
+            request_id: "route_test".to_owned(),
+            task_id: None,
+            workspace: "demo".to_owned(),
+            intent_fingerprint: None,
+            risk: "normal".to_owned(),
+            scopes: vec!["demo".to_owned()],
+            duration_millis: 1,
+            index_fingerprint: "sha256:test".to_owned(),
+            l2_context: vec![
+                EventCandidate {
+                    chunk_id: "chunk_one".to_owned(),
+                    rank: 1,
+                    kind: "runbook".to_owned(),
+                },
+                EventCandidate {
+                    chunk_id: "chunk_two".to_owned(),
+                    rank: 2,
+                    kind: "task_experience".to_owned(),
+                },
+            ],
+            l3_authorities: vec![EventCandidate {
+                chunk_id: "chunk_three".to_owned(),
+                rank: 1,
+                kind: "external_authority".to_owned(),
+            }],
+        }
+    }
+
+    #[test]
+    fn chunk_ids_file_ignores_blank_lines_and_comments() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("chunk-ids.txt");
+        fs::write(&path, "# comment\nchunk_file\n\n  chunk_second  \n").unwrap();
+        let ids = read_chunk_ids_file(&path).unwrap();
+        assert_eq!(
+            ids,
+            vec!["chunk_file".to_owned(), "chunk_second".to_owned()]
+        );
+    }
+
+    #[test]
+    fn resolve_chunk_indexes_selects_l2_and_l3_by_rank() {
+        let route_event = test_route_event();
+        let resolved = resolve_chunk_indexes(&route_event, "1, l3:1, l2:2").unwrap();
+        assert_eq!(
+            resolved,
+            vec![
+                "chunk_one".to_owned(),
+                "chunk_three".to_owned(),
+                "chunk_two".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn resolve_chunk_indexes_rejects_invalid_and_unknown_ranks() {
+        let route_event = test_route_event();
+        let err = resolve_chunk_indexes(&route_event, "x").unwrap_err();
+        assert!(err.to_string().contains("invalid chunk index"));
+        let err = resolve_chunk_indexes(&route_event, "9").unwrap_err();
+        assert!(err.to_string().contains("not found"));
+    }
+
+    #[test]
+    fn feedback_merges_explicit_and_index_sources() {
+        let route_event = test_route_event();
+        let mut chunk_ids = vec!["chunk_two".to_owned()];
+        chunk_ids.extend(resolve_chunk_indexes(&route_event, "1,l3:1").unwrap());
+        let accepted =
+            validate_feedback_chunks(&route_event, FeedbackOutcome::Used, chunk_ids).unwrap();
+        assert_eq!(
+            accepted,
+            vec![
+                "chunk_one".to_owned(),
+                "chunk_three".to_owned(),
+                "chunk_two".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn feedback_error_lists_available_candidates_and_nearest_match() {
+        let route_event = test_route_event();
+        let err = validate_feedback_chunks(
+            &route_event,
+            FeedbackOutcome::Used,
+            vec!["chunk_onf".to_owned()],
+        )
+        .unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("available candidates"));
+        assert!(message.contains("l2 rank=1 kind=runbook chunk_one"));
+        assert!(message.contains("l3 rank=1 kind=external_authority chunk_three"));
+        assert!(message.contains("nearest candidate"));
+        assert!(message.contains("edit distance 1"));
+    }
+
+    #[test]
+    fn edit_distance_matches_single_character_transcription_errors() {
+        assert_eq!(edit_distance("chunk_one", "chunk_one"), 0);
+        assert_eq!(edit_distance("chunk_one", "chunk_onf"), 1);
+        assert_eq!(edit_distance("chunk_one", "chunk"), 4);
+        assert_eq!(edit_distance("kitten", "sitting"), 3);
     }
 }

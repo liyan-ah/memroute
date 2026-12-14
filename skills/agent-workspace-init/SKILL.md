@@ -116,6 +116,19 @@ MemRoute 默认在 `<collection-root>/.memroute/events.jsonl` 追加本地 JSONL
 memroute --root <collection-root> feedback --request-id <request-id> --chunk-id <chunk-id-1> --chunk-id <chunk-id-2> --outcome used --json
 ```
 
+两种等价的免抄写方式（可与 `--chunk-id` 混合使用）：
+
+```bash
+# 按 rank 引用：N 为 l2_context 第 N 名（1-based），l3:N 为 l3_authorities 第 N 名
+memroute --root <collection-root> feedback --request-id <request-id> --chunk-index 1,3 --outcome used --json
+# L3 示例一：仅引用 L3 候选（可一次给多个）
+memroute --root <collection-root> feedback --request-id <request-id> --chunk-index l3:1,l3:2 --outcome needs-l3 --json
+# L3 示例二：L2 与 L3 混选（l2:N 与裸 N 等价）
+memroute --root <collection-root> feedback --request-id <request-id> --chunk-index l2:3,l3:1 --outcome background --json
+# 从文件读取 ID（一行一个；空行与 '#' 注释忽略）
+memroute --root <collection-root> feedback --request-id <request-id> --chunk-ids-file <path> --outcome used --json
+```
+
 `outcome` 可为 `used`、`background`、`rejected`、`needs-l3`、`blocked`，判定口径如下：
 
 | outcome | 何时用 |
@@ -126,13 +139,14 @@ memroute --root <collection-root> feedback --request-id <request-id> --chunk-id 
 | `needs-l3` | 候选不足以判断，必须下钻 L3（源文件、命令输出、官方文档） |
 | `blocked` | 检索或工具链本身不可用，或安全边界要求停止执行 |
 
-**所有 outcome 都必须至少带一个 `--chunk-id`（含 `needs-l3` 与 `blocked`）**，CLI 会拒绝没有 chunk-id 的 feedback。仅当该次 `route` 的 `l2_context` 与 `l3_authorities` 都为空时，才允许带任意占位字符串记 `blocked`。反馈只能引用该 `request_id` 的 L2/L3 候选，不可写解释文本或来源原文。事件为本地 append-only JSONL，CLI 已串行化并发写入。
+`used`、`background`、`rejected`、`needs-l3` 必须至少通过 `--chunk-id` / `--chunk-ids-file` / `--chunk-index` 之一提供一个候选，CLI 会拒绝没有候选的 feedback；`blocked` 不接受任何 chunk-id。反馈只能引用该 `request_id` 的 L2/L3 候选，不可写解释文本或来源原文。事件为本地 append-only JSONL，CLI 已串行化并发写入。
 
-`chunk_id` 在终端里常被截断，直接抄写会得到 `feedback chunk IDs were not returned by route request` 报错。建议把 `route` 的整个 JSON 重定向到任务目录下的文件，再用脚本提取完整 ID：
+`chunk_id` 是长十六进制串，人工抄写容易出错；报错会同时列出该 route 的可用候选与最近邻提示（`edit distance`）。优先用 `--chunk-index`（rank 即 route 输出里的 1-based 名次）或把 `route` 的整个 JSON 重定向到任务目录下的文件后用 `--chunk-ids-file` 回填，避免手工转录：
 
 ```bash
 memroute --root <collection-root> route "..." --workspace <workspace> --limit 3 --json > tasks/<task-name>/route-<request-id>.json
-python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["request_id"]); [print(c["chunk_id"]) for c in d.get("l2_context",[])]' tasks/<task-name>/route-<request-id>.json
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["request_id"]); [print(c["chunk_id"]) for c in d.get("l2_context", [])]' tasks/<task-name>/route-<request-id>.json > tasks/<task-name>/feedback-chunk-ids.txt
+memroute --root <collection-root> feedback --request-id <request-id> --chunk-ids-file tasks/<task-name>/feedback-chunk-ids.txt --outcome used --json
 ```
 
 ## 任务开始流程
