@@ -31,6 +31,7 @@ const CONFIG_FILE: &str = "memroute.toml";
 const INDEX_DIR: &str = ".memroute/index";
 const MANIFEST_PATH: &str = ".memroute/manifest.json";
 const EVENT_LOG_PATH: &str = ".memroute/events.jsonl";
+const PREFERD_MEMORY_COUNT: usize = 30;
 const INDEX_VERSION: u32 = 5;
 const MAX_TOPICS: usize = 16;
 static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -305,6 +306,12 @@ struct WorkspaceConfig {
     path: String,
     #[serde(default)]
     enabled: bool,
+    #[serde(default = "default_preferd_memory_count")]
+    preferd_memory_count: usize,
+}
+
+const fn default_preferd_memory_count() -> usize {
+    PREFERD_MEMORY_COUNT
 }
 
 #[derive(Debug, Serialize, Deserialize, Default)]
@@ -1072,6 +1079,7 @@ fn route_notes(
     notes
 }
 
+#[allow(clippy::too_many_lines)]
 fn audit_command(
     root: &Path,
     config: &Config,
@@ -1125,6 +1133,7 @@ fn audit_command(
     }
 
     let mut memory_file_count = BTreeMap::new();
+    let mut memory_preferd_file_count = BTreeMap::new();
     let mut un_routed_memory_files = Vec::new();
     for workspace in enabled_workspaces(config) {
         let workspace_root = root.join(&workspace.path);
@@ -1146,13 +1155,17 @@ fn audit_command(
             }
         }
         memory_file_count.insert(workspace.name.clone(), count);
+        memory_preferd_file_count.insert(workspace.name.clone(), workspace.preferd_memory_count);
     }
 
     let mut warnings = Vec::new();
     for (workspace, count) in &memory_file_count {
-        if *count > 30 {
+        let prefered = memory_preferd_file_count
+            .get(workspace)
+            .unwrap_or(&PREFERD_MEMORY_COUNT);
+        if *count > *prefered {
             warnings.push(format!(
-                "workspace `{workspace}` has {count} memory files; reassess whether small-scale retrieval remains sufficient"
+                "workspace `{workspace}` has {count} memory files > {prefered}; reassess whether small-scale retrieval remains sufficient"
             ));
         }
     }
@@ -2187,7 +2200,7 @@ fn parse_agents(workspace: &str, relative_path: &str, path: &Path) -> Result<Vec
             line_start: row.line_start,
             line_end: row.line_end,
             title: row.topic.clone(),
-            body: body.clone(),
+            body,
             entities: entities.clone(),
             environment: environment.clone(),
             lifecycle: lifecycle.clone(),
