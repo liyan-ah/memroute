@@ -3,7 +3,7 @@ use std::{
     fmt::Write as _,
     fs,
     io::Write,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
@@ -11,6 +11,17 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use fs2::FileExt;
+use policy_kernel::{
+    constants::{
+        AGENTS_FILE, KIND_EXTERNAL_AUTHORITY, KIND_ROUTE, KIND_RUNBOOK, KIND_STABLE_FACT,
+        KIND_TASK_EXPERIENCE, MEMORY_DIR, MEMORY_PREFIX, NGRAM_MAX, NGRAM_MIN, NGRAM_PREFIX_PAD,
+        TASKS_DIR, TASKS_PREFIX,
+    },
+    heading::{heading_path, markdown_headings},
+    path::{is_markdown, normalize_reference_path, path_matches_ignore, relative_path},
+    query::{cjk_ngrams, excerpt, is_cjk, query_terms},
+    rank::{rank_of, resolve_rank},
+};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -269,11 +280,11 @@ enum KindArg {
 impl KindArg {
     const fn as_str(self) -> &'static str {
         match self {
-            Self::Route => "route",
-            Self::StableFact => "stable_fact",
-            Self::Runbook => "runbook",
-            Self::TaskExperience => "task_experience",
-            Self::ExternalAuthority => "external_authority",
+            Self::Route => KIND_ROUTE,
+            Self::StableFact => KIND_STABLE_FACT,
+            Self::Runbook => KIND_RUNBOOK,
+            Self::TaskExperience => KIND_TASK_EXPERIENCE,
+            Self::ExternalAuthority => KIND_EXTERNAL_AUTHORITY,
         }
     }
 }
@@ -958,7 +969,7 @@ fn route_command(
         &fields,
         &combined_query,
         &scopes,
-        &["route".to_owned()],
+        &[KIND_ROUTE.to_owned()],
         &[],
         None,
         MAX_TOPICS,
@@ -973,9 +984,9 @@ fn route_command(
         &combined_query,
         &scopes,
         &[
-            "stable_fact".to_owned(),
-            "runbook".to_owned(),
-            "task_experience".to_owned(),
+            KIND_STABLE_FACT.to_owned(),
+            KIND_RUNBOOK.to_owned(),
+            KIND_TASK_EXPERIENCE.to_owned(),
         ],
         &args.entities,
         None,
@@ -1108,11 +1119,11 @@ fn audit_command(
     let mut referenced_memory = BTreeSet::new();
     for workspace in enabled_workspaces(config) {
         let workspace_root = root.join(&workspace.path);
-        let agents_path = workspace_root.join("AGENTS.md");
+        let agents_path = workspace_root.join(AGENTS_FILE);
         if !agents_path.is_file() {
             issues.push(AuditIssue {
                 workspace: workspace.name.clone(),
-                source_path: "AGENTS.md".to_owned(),
+                source_path: AGENTS_FILE.to_owned(),
                 line: 0,
                 reference: String::new(),
                 message: "missing AGENTS.md".to_owned(),
@@ -1123,15 +1134,15 @@ fn audit_command(
         for row in rows {
             for reference in extract_markdown_paths(&row.l2_knowledge) {
                 let normalized = normalize_reference_path(&reference);
-                if normalized.starts_with("memory/") {
+                if normalized.starts_with(MEMORY_PREFIX) {
                     referenced_memory.insert(format!("{}/{}", workspace.name, normalized));
                 }
-                if normalized.starts_with("tasks/") || normalized.starts_with("memory/") {
+                if normalized.starts_with(TASKS_PREFIX) || normalized.starts_with(MEMORY_PREFIX) {
                     let target = workspace_root.join(&normalized);
                     if !target.is_file() {
                         issues.push(AuditIssue {
                             workspace: workspace.name.clone(),
-                            source_path: "AGENTS.md".to_owned(),
+                            source_path: AGENTS_FILE.to_owned(),
                             line: row.line_start,
                             reference: normalized,
                             message: "knowledge-navigation local reference does not exist"
@@ -1148,7 +1159,7 @@ fn audit_command(
     let mut un_routed_memory_files = Vec::new();
     for workspace in enabled_workspaces(config) {
         let workspace_root = root.join(&workspace.path);
-        let memory_root = workspace_root.join("memory");
+        let memory_root = workspace_root.join(MEMORY_DIR);
         let mut count = 0;
         if memory_root.is_dir() {
             for entry in WalkDir::new(&memory_root)
@@ -1219,7 +1230,7 @@ fn review_command(
     let workspace = require_workspace(config, &args.workspace)?;
     let workspace_root = root.join(&workspace.path);
     let task_path = workspace_root
-        .join("tasks")
+        .join(TASKS_DIR)
         .join(&args.task)
         .join("task.md");
     if !task_path.is_file() {
@@ -1228,7 +1239,7 @@ fn review_command(
     let relative_task_path = relative_path(&workspace_root, &task_path)?;
     let chunks = parse_markdown_chunks(
         &workspace.name,
-        "task_experience",
+        KIND_TASK_EXPERIENCE,
         &relative_task_path,
         &task_path,
     )?;
@@ -1246,7 +1257,7 @@ fn review_command(
             &fields,
             &query,
             Some(&workspace.name),
-            &["stable_fact".to_owned(), "runbook".to_owned()],
+            &[KIND_STABLE_FACT.to_owned(), KIND_RUNBOOK.to_owned()],
             &chunk.entities,
             chunk.environment.first().map(String::as_str),
             3,
@@ -1331,7 +1342,7 @@ fn impact_command(
         &fields,
         &name_terms,
         &workspace_filter.clone().into_iter().collect::<Vec<_>>(),
-        &["route".to_owned()],
+        &[KIND_ROUTE.to_owned()],
         &[],
         None,
         MAX_TOPICS,
@@ -1969,13 +1980,14 @@ fn resolve_chunk_indexes(route_event: &RouteInvocationEvent, spec: &str) -> Resu
         let rank: usize = number.trim().parse().with_context(|| {
             format!("invalid chunk index `{number}`; expected a 1-based rank or l3:<rank>")
         })?;
-        let candidate = candidates
+        let ranks = candidates
             .iter()
-            .find(|candidate| candidate.rank == rank)
-            .with_context(|| {
-                format!("chunk index {rank} not found among this route's candidates")
-            })?;
-        resolved.push(candidate.chunk_id.clone());
+            .map(|candidate| candidate.rank)
+            .collect::<Vec<_>>();
+        let position = resolve_rank(&ranks, rank).with_context(|| {
+            format!("chunk index {rank} not found among this route's candidates")
+        })?;
+        resolved.push(candidates[position].chunk_id.clone());
     }
     Ok(resolved)
 }
@@ -2108,7 +2120,7 @@ fn event_candidates(results: &[SearchResult]) -> Vec<EventCandidate> {
         .enumerate()
         .map(|(index, result)| EventCandidate {
             chunk_id: result.chunk_id.clone(),
-            rank: index + 1,
+            rank: rank_of(index),
             kind: result.kind.clone(),
         })
         .collect()
@@ -2185,11 +2197,11 @@ fn collect_sources(root: &Path, config: &Config) -> Result<Vec<PathBuf>> {
     let mut sources = Vec::new();
     for workspace in enabled_workspaces(config) {
         let workspace_root = root.join(&workspace.path);
-        let agents = workspace_root.join("AGENTS.md");
+        let agents = workspace_root.join(AGENTS_FILE);
         if agents.is_file() {
             sources.push(agents);
         }
-        for directory in ["memory", "tasks"] {
+        for directory in [MEMORY_DIR, TASKS_DIR] {
             let scan_root = workspace_root.join(directory);
             if !scan_root.is_dir() {
                 continue;
@@ -2214,12 +2226,6 @@ fn collect_sources(root: &Path, config: &Config) -> Result<Vec<PathBuf>> {
     sources.sort();
     sources.dedup();
     Ok(sources)
-}
-
-fn path_matches_ignore(path: &str, ignored: &str) -> bool {
-    path == ignored
-        || path.starts_with(&format!("{ignored}/"))
-        || path.contains(&format!("/{ignored}/"))
 }
 
 fn source_hashes(root: &Path, sources: &[PathBuf]) -> Result<BTreeMap<String, String>> {
@@ -2263,13 +2269,13 @@ fn workspace_for_path<'a>(
 }
 
 fn parse_source(workspace: &str, relative_path: &str, path: &Path) -> Result<Vec<Chunk>> {
-    if relative_path == "AGENTS.md" {
+    if relative_path == AGENTS_FILE {
         parse_agents(workspace, relative_path, path)
-    } else if relative_path.starts_with("memory/") {
+    } else if relative_path.starts_with(MEMORY_PREFIX) {
         let default_kind = classify_memory_kind(path)?;
         parse_markdown_chunks(workspace, &default_kind, relative_path, path)
-    } else if relative_path.starts_with("tasks/") {
-        parse_markdown_chunks(workspace, "task_experience", relative_path, path)
+    } else if relative_path.starts_with(TASKS_PREFIX) {
+        parse_markdown_chunks(workspace, KIND_TASK_EXPERIENCE, relative_path, path)
     } else {
         Ok(Vec::new())
     }
@@ -2278,10 +2284,10 @@ fn parse_source(workspace: &str, relative_path: &str, path: &Path) -> Result<Vec
 fn external_authorities_from_chunks(chunks: &[Chunk]) -> Vec<Chunk> {
     chunks
         .iter()
-        .filter(|chunk| chunk.kind != "external_authority" && !chunk.source_urls.is_empty())
+        .filter(|chunk| chunk.kind != KIND_EXTERNAL_AUTHORITY && !chunk.source_urls.is_empty())
         .map(|chunk| Chunk {
             workspace: chunk.workspace.clone(),
-            kind: "external_authority".to_owned(),
+            kind: KIND_EXTERNAL_AUTHORITY.to_owned(),
             path: chunk.path.clone(),
             heading_path: format!("{} > 权威外部来源", chunk.heading_path),
             line_start: chunk.line_start,
@@ -2303,7 +2309,7 @@ fn external_authorities_from_chunks(chunks: &[Chunk]) -> Vec<Chunk> {
 }
 
 fn parse_agents(workspace: &str, relative_path: &str, path: &Path) -> Result<Vec<Chunk>> {
-    let mut chunks = parse_markdown_chunks(workspace, "stable_fact", relative_path, path)?;
+    let mut chunks = parse_markdown_chunks(workspace, KIND_STABLE_FACT, relative_path, path)?;
     let rows = parse_navigation_rows(workspace, path)?;
     for row in rows {
         let body = format!(
@@ -2320,7 +2326,7 @@ fn parse_agents(workspace: &str, relative_path: &str, path: &Path) -> Result<Vec
         let canonical_ref = format!("{workspace}:{relative_path}#知识导航:{}", row.line_start);
         chunks.push(Chunk {
             workspace: workspace.to_owned(),
-            kind: "route".to_owned(),
+            kind: KIND_ROUTE.to_owned(),
             path: relative_path.to_owned(),
             heading_path: "知识导航".to_owned(),
             line_start: row.line_start,
@@ -2336,7 +2342,7 @@ fn parse_agents(workspace: &str, relative_path: &str, path: &Path) -> Result<Vec
         });
         chunks.push(Chunk {
             workspace: workspace.to_owned(),
-            kind: "external_authority".to_owned(),
+            kind: KIND_EXTERNAL_AUTHORITY.to_owned(),
             path: relative_path.to_owned(),
             heading_path: "知识导航 > L3 核验/扩展边界".to_owned(),
             line_start: row.line_start,
@@ -2406,15 +2412,15 @@ fn classify_memory_kind(path: &Path) -> Result<String> {
         "验收",
         "创建",
         "初始化",
-        "runbook",
+        KIND_RUNBOOK,
     ];
     if runbook_terms
         .iter()
         .any(|term| lower.contains(term) || path_lower.contains(term))
     {
-        Ok("runbook".to_owned())
+        Ok(KIND_RUNBOOK.to_owned())
     } else {
-        Ok("stable_fact".to_owned())
+        Ok(KIND_STABLE_FACT.to_owned())
     }
 }
 
@@ -2534,54 +2540,6 @@ fn make_chunk(
         canonical_ref: metadata.canonical_ref.clone(),
         body,
     }
-}
-
-#[derive(Clone, Debug)]
-struct Heading {
-    level: usize,
-    line: usize,
-    title: String,
-}
-
-fn markdown_headings(lines: &[&str]) -> Vec<Heading> {
-    let mut headings = Vec::new();
-    let mut in_fence = false;
-    for (index, line) in lines.iter().enumerate() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            continue;
-        }
-        let hashes = trimmed
-            .chars()
-            .take_while(|character| *character == '#')
-            .count();
-        if hashes > 0 && hashes <= 6 && trimmed.chars().nth(hashes) == Some(' ') {
-            headings.push(Heading {
-                level: hashes,
-                line: index + 1,
-                title: trimmed[hashes..].trim().to_owned(),
-            });
-        }
-    }
-    headings
-}
-
-fn heading_path(headings: &[Heading], index: usize) -> String {
-    let current = &headings[index];
-    let mut parts = vec![current.title.clone()];
-    let mut level = current.level;
-    for heading in headings[..index].iter().rev() {
-        if heading.level < level {
-            parts.push(heading.title.clone());
-            level = heading.level;
-        }
-    }
-    parts.reverse();
-    parts.join(" > ")
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2715,13 +2673,6 @@ fn extract_markdown_paths(content: &str) -> Vec<String> {
         .collect()
 }
 
-fn normalize_reference_path(path: &str) -> String {
-    path.trim()
-        .trim_matches('`')
-        .trim_start_matches("./")
-        .replace('\\', "/")
-}
-
 fn build_index(index_path: &Path, chunks: &[Chunk]) -> Result<()> {
     let (schema, fields) = Fields::build_schema();
     let index = Index::create_in_dir(index_path, schema)?;
@@ -2796,9 +2747,12 @@ fn register_tokenizers(index: &Index) {
     );
     index.tokenizers().register(
         "cjk_ngram",
-        TextAnalyzer::builder(NgramTokenizer::new(2, 4, false).expect("valid ngram tokenizer"))
-            .filter(LowerCaser)
-            .build(),
+        TextAnalyzer::builder(
+            NgramTokenizer::new(NGRAM_MIN, NGRAM_MAX, NGRAM_PREFIX_PAD)
+                .expect("valid ngram tokenizer"),
+        )
+        .filter(LowerCaser)
+        .build(),
     );
 }
 
@@ -2884,7 +2838,7 @@ fn build_query(
         // n-gram 字段则把「显卡驱动」拆成「显卡」「卡驱」「驱动」等 2-4 字片段，
         // 从而能命中「重启后显卡驱动不正常」。纯 ASCII 词不加此子句，避免拖低精度。
         if term.chars().any(is_cjk) {
-            let grams = cjk_ngrams(&term, 2, 4);
+            let grams = cjk_ngrams(&term, NGRAM_MIN, NGRAM_MAX);
             if !grams.is_empty() {
                 let mut gram_clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
                 for gram in &grams {
@@ -2968,59 +2922,6 @@ fn text_all_query(field: Field, values: &[String]) -> Box<dyn Query> {
     Box::new(BooleanQuery::from(clauses))
 }
 
-fn query_terms(query: &str) -> Vec<String> {
-    let sanitized = sanitize_query(query);
-    let mut terms = sanitized
-        .split_whitespace()
-        .filter(|term| !term.is_empty())
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    if terms.is_empty() && !sanitized.trim().is_empty() {
-        terms.push(sanitized);
-    }
-    terms
-}
-
-const fn is_cjk(character: char) -> bool {
-    matches!(character as u32,
-        0x3400..=0x4DBF      // CJK 扩展 A
-        | 0x4E00..=0x9FFF    // CJK 基本区
-        | 0xF900..=0xFAFF    // CJK 兼容
-        | 0x3040..=0x30FF    // 日文假名
-        | 0xAC00..=0xD7AF    // 韩文音节
-        | 0x20000..=0x2FA1F  // CJK 扩展 B-F
-    )
-}
-
-/// 生成 min..=max 字符长度的 n-gram，用于匹配 `cjk_ngram` 分词器建的中文索引。
-/// 与 Tantivy `NgramTokenizer::new(min, max, false)` 的行为保持一致：
-/// 只切完整字符边界，不做前缀填充。
-fn cjk_ngrams(text: &str, min: usize, max: usize) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut grams = Vec::new();
-    for size in min..=max {
-        if size == 0 || size > chars.len() {
-            continue;
-        }
-        for window in chars.windows(size) {
-            grams.push(window.iter().collect::<String>());
-        }
-    }
-    grams.sort();
-    grams.dedup();
-    grams
-}
-
-fn sanitize_query(query: &str) -> String {
-    query
-        .chars()
-        .map(|character| match character {
-            ':' | '(' | ')' | '[' | ']' | '{' | '}' | '"' | '^' | '~' | '*' => ' ',
-            _ => character,
-        })
-        .collect()
-}
-
 fn execute_search(
     reader: &IndexReader,
     fields: &Fields,
@@ -3099,17 +3000,6 @@ fn first_u64(document: &TantivyDocument, field: Field) -> Result<u64> {
         .context("expected stored u64 field")
 }
 
-fn excerpt(body: &str, max_chars: usize) -> String {
-    let normalized = body.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = normalized.chars();
-    let excerpt = chars.by_ref().take(max_chars).collect::<String>();
-    if chars.next().is_some() {
-        format!("{excerpt}…")
-    } else {
-        excerpt
-    }
-}
-
 fn build_route_query(args: &RouteArgs) -> String {
     let generic_entities = args
         .entities
@@ -3156,7 +3046,7 @@ fn search_l3_authorities(
             (Occur::Must, exact_any_query(fields.workspace, workspaces)),
             (
                 Occur::Must,
-                exact_any_query(fields.kind, &["external_authority".to_owned()]),
+                exact_any_query(fields.kind, &[KIND_EXTERNAL_AUTHORITY.to_owned()]),
             ),
             (
                 Occur::Must,
@@ -3171,7 +3061,7 @@ fn search_l3_authorities(
         fields,
         query_text,
         workspaces,
-        &["external_authority".to_owned()],
+        &[KIND_EXTERNAL_AUTHORITY.to_owned()],
         &[],
         None,
         limit,
@@ -3223,9 +3113,9 @@ fn rank_route_candidates(
         .into_iter()
         .map(|result| {
             let kind_bonus = match result.kind.as_str() {
-                "stable_fact" => 60.0,
-                "runbook" => 45.0,
-                "task_experience" => 5.0,
+                KIND_STABLE_FACT => 60.0,
+                KIND_RUNBOOK => 45.0,
+                KIND_TASK_EXPERIENCE => 5.0,
                 _ => 0.0,
             };
             let route_bonus = if preferred_paths
@@ -3316,37 +3206,6 @@ fn split_workspace_path(config: &Config, requested: &str) -> (Option<String>, St
     (None, requested.to_owned())
 }
 
-fn relative_path(root: impl AsRef<Path>, path: impl AsRef<Path>) -> Result<String> {
-    path.as_ref()
-        .strip_prefix(root.as_ref())
-        .with_context(|| {
-            format!(
-                "{} is not under {}",
-                path.as_ref().display(),
-                root.as_ref().display()
-            )
-        })?
-        .components()
-        .filter_map(|component| match component {
-            Component::Normal(value) => value.to_str(),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("/")
-        .pipe(Ok)
-}
-
-trait Pipe: Sized {
-    fn pipe<T>(self, f: impl FnOnce(Self) -> T) -> T {
-        f(self)
-    }
-}
-impl<T> Pipe for T {}
-
-fn is_markdown(path: &Path) -> bool {
-    path.extension().and_then(|extension| extension.to_str()) == Some("md")
-}
-
 fn epoch_seconds() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -3388,9 +3247,9 @@ fn suggest_kind(chunk: &Chunk) -> String {
             "创建" | "初始化" | "迁移" | "验收" | "排查" | "恢复"
         )
     }) {
-        "runbook".to_owned()
+        KIND_RUNBOOK.to_owned()
     } else {
-        "stable_fact".to_owned()
+        KIND_STABLE_FACT.to_owned()
     }
 }
 
@@ -3413,7 +3272,7 @@ mod tests {
         let path = temp.path().join("knowledge.md");
         fs::write(&path, "# Root\nintro\n## Child\nbody\n### Leaf\nleaf\n").unwrap();
         let chunks =
-            parse_markdown_chunks("demo", "stable_fact", "memory/knowledge.md", &path).unwrap();
+            parse_markdown_chunks("demo", KIND_STABLE_FACT, "memory/knowledge.md", &path).unwrap();
         let child = chunks.iter().find(|chunk| chunk.title == "Child").unwrap();
         assert_eq!(child.heading_path, "Root > Child");
         assert_eq!(child.line_start, 3);
@@ -3423,7 +3282,7 @@ mod tests {
     #[test]
     fn navigation_parser_reads_table_rows_only() {
         let temp = TempDir::new().unwrap();
-        let path = temp.path().join("AGENTS.md");
+        let path = temp.path().join(AGENTS_FILE);
         fs::write(
             &path,
             "# Rules\n## 知识导航\n| 任务主题 | 优先加载的 L2 知识 | L3 核验/扩展边界 |\n|---|---|---|\n| Topic | `memory/topic.md` | https://example.test |\n### Other\n| ignored | no | no |\n",
@@ -3443,21 +3302,24 @@ mod tests {
     #[test]
     fn agent_navigation_emits_route_and_l3_entries() {
         let temp = TempDir::new().unwrap();
-        let path = temp.path().join("AGENTS.md");
+        let path = temp.path().join(AGENTS_FILE);
         fs::write(
             &path,
             "# Rules\n## 知识导航\n| 任务主题 | 优先加载的 L2 知识 | L3 核验/扩展边界 |\n|---|---|---|\n| Topic | `memory/topic.md` | Kubernetes API |\n",
         )
         .unwrap();
-        let chunks = parse_agents("demo", "AGENTS.md", &path).unwrap();
+        let chunks = parse_agents("demo", AGENTS_FILE, &path).unwrap();
         assert_eq!(
-            chunks.iter().filter(|chunk| chunk.kind == "route").count(),
+            chunks
+                .iter()
+                .filter(|chunk| chunk.kind == KIND_ROUTE)
+                .count(),
             1
         );
         assert_eq!(
             chunks
                 .iter()
-                .filter(|chunk| chunk.kind == "external_authority")
+                .filter(|chunk| chunk.kind == KIND_EXTERNAL_AUTHORITY)
                 .count(),
             1
         );
@@ -3547,12 +3409,12 @@ mod tests {
             l2_context: vec![EventCandidate {
                 chunk_id: "chunk_l2".to_owned(),
                 rank: 1,
-                kind: "stable_fact".to_owned(),
+                kind: KIND_STABLE_FACT.to_owned(),
             }],
             l3_authorities: vec![EventCandidate {
                 chunk_id: "chunk_l3".to_owned(),
                 rank: 1,
-                kind: "external_authority".to_owned(),
+                kind: KIND_EXTERNAL_AUTHORITY.to_owned(),
             }],
         };
         let accepted = validate_feedback_chunks(
@@ -3585,7 +3447,7 @@ mod tests {
             l2_context: vec![EventCandidate {
                 chunk_id: "chunk_l2".to_owned(),
                 rank: 1,
-                kind: "stable_fact".to_owned(),
+                kind: KIND_STABLE_FACT.to_owned(),
             }],
             l3_authorities: Vec::new(),
         };
@@ -3640,12 +3502,12 @@ mod tests {
                     l2_context: vec![EventCandidate {
                         chunk_id: "chunk_l2".to_owned(),
                         rank: 1,
-                        kind: "stable_fact".to_owned(),
+                        kind: KIND_STABLE_FACT.to_owned(),
                     }],
                     l3_authorities: vec![EventCandidate {
                         chunk_id: "chunk_l3".to_owned(),
                         rank: 1,
-                        kind: "external_authority".to_owned(),
+                        kind: KIND_EXTERNAL_AUTHORITY.to_owned(),
                     }],
                 }),
                 LoggedEvent::RouteFeedback(FeedbackEvent {
@@ -3678,7 +3540,7 @@ mod tests {
             Some(50.0)
         );
         assert_eq!(output.metrics.high_risk_routes_with_l3, 1);
-        assert_eq!(output.metrics.used_candidates_by_kind["stable_fact"], 1);
+        assert_eq!(output.metrics.used_candidates_by_kind[KIND_STABLE_FACT], 1);
         assert_eq!(output.conclusion.status, "early_signal");
     }
 
@@ -3709,7 +3571,7 @@ mod tests {
             score: 1.0,
             chunk_id: "chunk_test".to_owned(),
             workspace: "demo".to_owned(),
-            kind: "stable_fact".to_owned(),
+            kind: KIND_STABLE_FACT.to_owned(),
             path: "memory/private.md".to_owned(),
             heading_path: "Sensitive heading".to_owned(),
             line_start: 1,
@@ -3738,7 +3600,7 @@ mod tests {
                 score: 100.0,
                 chunk_id: "chunk_demo_task".to_owned(),
                 workspace: "demo".to_owned(),
-                kind: "task_experience".to_owned(),
+                kind: KIND_TASK_EXPERIENCE.to_owned(),
                 path: "tasks/a/task.md".to_owned(),
                 heading_path: "Task".to_owned(),
                 line_start: 1,
@@ -3756,7 +3618,7 @@ mod tests {
                 score: 30.0,
                 chunk_id: "chunk_demo_fact".to_owned(),
                 workspace: "demo".to_owned(),
-                kind: "stable_fact".to_owned(),
+                kind: KIND_STABLE_FACT.to_owned(),
                 path: "memory/topic.md".to_owned(),
                 heading_path: "Fact".to_owned(),
                 line_start: 1,
@@ -3777,7 +3639,7 @@ mod tests {
             "demo",
             2,
         );
-        assert_eq!(ranked[0].kind, "stable_fact");
+        assert_eq!(ranked[0].kind, KIND_STABLE_FACT);
     }
 
     fn test_route_event() -> RouteInvocationEvent {
@@ -3797,18 +3659,18 @@ mod tests {
                 EventCandidate {
                     chunk_id: "chunk_one".to_owned(),
                     rank: 1,
-                    kind: "runbook".to_owned(),
+                    kind: KIND_RUNBOOK.to_owned(),
                 },
                 EventCandidate {
                     chunk_id: "chunk_two".to_owned(),
                     rank: 2,
-                    kind: "task_experience".to_owned(),
+                    kind: KIND_TASK_EXPERIENCE.to_owned(),
                 },
             ],
             l3_authorities: vec![EventCandidate {
                 chunk_id: "chunk_three".to_owned(),
                 rank: 1,
-                kind: "external_authority".to_owned(),
+                kind: KIND_EXTERNAL_AUTHORITY.to_owned(),
             }],
         }
     }

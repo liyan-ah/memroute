@@ -609,11 +609,12 @@ dependencies = [
 
 [[package]]
 name = "memroute"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "clap",
  "fs2",
+ "policy_kernel",
  "regex",
  "serde",
  "serde_json",
@@ -710,6 +711,10 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "policy_kernel"
+version = "0.1.0"
 
 [[package]]
 name = "powerfmt"
