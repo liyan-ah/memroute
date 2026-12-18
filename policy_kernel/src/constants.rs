@@ -34,6 +34,16 @@ pub const KIND_ROUTE: &str = "route";
 pub const KIND_STABLE_FACT: &str = "stable_fact";
 /// Operational runbook kind.
 pub const KIND_RUNBOOK: &str = "runbook";
+/// Plan capability kind (derived from stable knowledge and external references).
+pub const KIND_PLAN: &str = "plan";
+/// Directory prefix that holds plan capabilities.
+pub const PLANS_DIR: &str = "plans";
+/// Directory prefix that holds plan capabilities.
+pub const PLANS_PREFIX: &str = "plans/";
+/// Directory that holds external reference registries (Ref layer).
+pub const REFERENCE_DIR: &str = "reference";
+/// Directory prefix that holds external reference registries (Ref layer).
+pub const REFERENCE_PREFIX: &str = "reference/";
 /// Task experience kind.
 pub const KIND_TASK_EXPERIENCE: &str = "task_experience";
 /// External authority kind.

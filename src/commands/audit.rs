@@ -1,0 +1,279 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    time::Instant,
+};
+
+use anyhow::Result;
+use policy_kernel::{
+    constants::{AGENTS_FILE, MEMORY_DIR, MEMORY_PREFIX, TASKS_PREFIX},
+    path::{is_markdown, normalize_reference_path, relative_path},
+};
+use serde::Serialize;
+use walkdir::WalkDir;
+
+use crate::{
+    cli::AuditArgs,
+    config::{Config, PREFERD_MEMORY_COUNT, enabled_workspaces, workspace_for_path},
+    dependency::{parse_declarations, resolve_target},
+    events::{EventLog, emit_command_invocation},
+    manifest::read_manifest,
+    search::{Fields, all_documents, ensure_index, open_index},
+    source::{collect_sources, extract_markdown_paths, parse_metadata, parse_navigation_rows},
+    util::{epoch_seconds, print_output},
+};
+
+#[derive(Debug, Serialize)]
+pub(crate) struct AuditOutput {
+    indexed_chunks: usize,
+    indexed_sources: usize,
+    navigation_references_checked: usize,
+    broken_navigation_references: Vec<AuditIssue>,
+    un_routed_memory_files: Vec<String>,
+    memory_file_count: BTreeMap<String, usize>,
+    warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    references: Option<RefAuditReport>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct RefAuditReport {
+    declaration_count: usize,
+    broken: Vec<RefIssue>,
+    stale: Vec<RefIssue>,
+    unverified_external: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct RefIssue {
+    workspace: String,
+    declared_by: String,
+    target: String,
+    message: String,
+}
+
+pub(crate) const REF_TTL_DAYS: i64 = 90;
+
+pub(crate) fn audit_references(root: &Path, config: &Config, deep: bool) -> Result<RefAuditReport> {
+    let sources = collect_sources(root, config)?;
+    let mut broken = Vec::new();
+    let mut stale: Vec<RefIssue> = Vec::new();
+    let mut declaration_count = 0usize;
+    let mut unverified_external = 0usize;
+    for source in sources {
+        let Ok(workspace) = workspace_for_path(root, config, &source) else {
+            continue;
+        };
+        let workspace_root = root.join(&workspace.path);
+        let relative = relative_path(&workspace_root, &source).unwrap_or_default();
+        let content = fs::read_to_string(&source).unwrap_or_default();
+        let declarations = parse_declarations(&content);
+        for declaration in &declarations {
+            declaration_count += 1;
+            let resolved = resolve_target(&workspace_root, &declaration.target);
+            if !resolved.exists || (resolved.heading_requested && !resolved.heading_found) {
+                broken.push(RefIssue {
+                    workspace: workspace.name.clone(),
+                    declared_by: relative.clone(),
+                    target: declaration.target.clone(),
+                    message: "declared knowledge point does not resolve".to_owned(),
+                });
+            }
+        }
+        if deep {
+            for declaration in &declarations {
+                if declaration.level == "Ref" {
+                    unverified_external += 1;
+                }
+            }
+        }
+        let metadata = parse_metadata(&content);
+        if let Some(verified_at) = metadata.verified_at
+            && let Some(days_old) = days_since(&verified_at)
+            && days_old > REF_TTL_DAYS
+            && !stale
+                .iter()
+                .any(|issue| issue.workspace == workspace.name && issue.declared_by == relative)
+        {
+            stale.push(RefIssue {
+                        workspace: workspace.name.clone(),
+                        declared_by: relative,
+                        target: "verified_at".to_owned(),
+                        message: format!(
+                            "knowledge older than {REF_TTL_DAYS} days ({verified_at}); recheck the authority"
+                        ),
+                    });
+        }
+    }
+    let note = deep.then(|| {
+        "Network probing is not implemented in the local build; external Ref targets are reported as UNVERIFIED."
+            .to_owned()
+    });
+    Ok(RefAuditReport {
+        declaration_count,
+        broken,
+        stale,
+        unverified_external,
+        note,
+    })
+}
+
+/// Days between a `YYYY-MM-DD` date and today; `None` for unrecognized input.
+pub(crate) fn days_since(date: &str) -> Option<i64> {
+    let mut parts = date.trim().split('-');
+    let year = parts.next()?.parse::<i64>().ok()?;
+    let month = parts.next()?.parse::<i64>().ok()?;
+    let day = parts.next()?.parse::<i64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let now_days = (epoch_seconds() / 86_400).cast_signed();
+    Some(now_days - days_from_civil(year, month, day))
+}
+
+/// Howard Hinnant's `civil_from_days` inverse: days since 1970-01-01.
+pub(crate) const fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let month_prime = (month + 9) % 12;
+    let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct AuditIssue {
+    workspace: String,
+    source_path: String,
+    line: u64,
+    reference: String,
+    message: String,
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) fn audit_command(
+    root: &Path,
+    config: &Config,
+    args: &AuditArgs,
+    event_log: Option<&EventLog>,
+) -> Result<()> {
+    let started = Instant::now();
+    ensure_index(root, config)?;
+    let index = open_index(root, config)?;
+    let fields = Fields::from_schema(&index.schema())?;
+    let chunks = all_documents(&index, &fields)?;
+    let sources = collect_sources(root, config)?;
+
+    let mut issues = Vec::new();
+    let mut referenced_memory = BTreeSet::new();
+    for workspace in enabled_workspaces(config) {
+        let workspace_root = root.join(&workspace.path);
+        let agents_path = workspace_root.join(AGENTS_FILE);
+        if !agents_path.is_file() {
+            issues.push(AuditIssue {
+                workspace: workspace.name.clone(),
+                source_path: AGENTS_FILE.to_owned(),
+                line: 0,
+                reference: String::new(),
+                message: "missing AGENTS.md".to_owned(),
+            });
+            continue;
+        }
+        let rows = parse_navigation_rows(&workspace.name, &agents_path)?;
+        for row in rows {
+            for reference in extract_markdown_paths(&row.l2_knowledge) {
+                let normalized = normalize_reference_path(&reference);
+                if normalized.starts_with(MEMORY_PREFIX) {
+                    referenced_memory.insert(format!("{}/{}", workspace.name, normalized));
+                }
+                if normalized.starts_with(TASKS_PREFIX) || normalized.starts_with(MEMORY_PREFIX) {
+                    let target = workspace_root.join(&normalized);
+                    if !target.is_file() {
+                        issues.push(AuditIssue {
+                            workspace: workspace.name.clone(),
+                            source_path: AGENTS_FILE.to_owned(),
+                            line: row.line_start,
+                            reference: normalized,
+                            message: "knowledge-navigation local reference does not exist"
+                                .to_owned(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let mut memory_file_count = BTreeMap::new();
+    let mut memory_preferd_file_count = BTreeMap::new();
+    let mut un_routed_memory_files = Vec::new();
+    for workspace in enabled_workspaces(config) {
+        let workspace_root = root.join(&workspace.path);
+        let memory_root = workspace_root.join(MEMORY_DIR);
+        let mut count = 0;
+        if memory_root.is_dir() {
+            for entry in WalkDir::new(&memory_root)
+                .into_iter()
+                .filter_map(Result::ok)
+            {
+                if entry.file_type().is_file() && is_markdown(entry.path()) {
+                    count += 1;
+                    let relative = relative_path(&workspace_root, entry.path())?;
+                    let key = format!("{}/{}", workspace.name, relative);
+                    if !referenced_memory.contains(&key) {
+                        un_routed_memory_files.push(key);
+                    }
+                }
+            }
+        }
+        memory_file_count.insert(workspace.name.clone(), count);
+        memory_preferd_file_count.insert(workspace.name.clone(), workspace.preferd_memory_count);
+    }
+
+    let mut warnings = Vec::new();
+    for (workspace, count) in &memory_file_count {
+        let prefered = memory_preferd_file_count
+            .get(workspace)
+            .unwrap_or(&PREFERD_MEMORY_COUNT);
+        if *count > *prefered {
+            warnings.push(format!(
+                "workspace `{workspace}` has {count} memory files > {prefered}; reassess whether small-scale retrieval remains sufficient"
+            ));
+        }
+    }
+    if !un_routed_memory_files.is_empty() {
+        warnings.push(
+            "Un-routed memory files are not necessarily invalid; review whether they need an explicit AGENTS.md knowledge-navigation entry."
+                .to_owned(),
+        );
+    }
+
+    let references = if args.refs {
+        Some(audit_references(root, config, args.deep)?)
+    } else {
+        None
+    };
+    let output = AuditOutput {
+        indexed_chunks: chunks.len(),
+        indexed_sources: sources.len(),
+        navigation_references_checked: referenced_memory.len(),
+        broken_navigation_references: issues,
+        un_routed_memory_files,
+        memory_file_count,
+        warnings,
+        references,
+    };
+    let manifest = read_manifest(&root.join(&config.manifest_path))?;
+    emit_command_invocation(
+        event_log,
+        "audit",
+        started,
+        &manifest,
+        None,
+        Some(output.indexed_chunks),
+    )?;
+    print_output(&output)
+}

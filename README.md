@@ -5,7 +5,7 @@
 - **Local-first** — indexes stay in the collection's `.memroute/` directory and can be deleted and rebuilt at any time.
 - **Traceable** — every result includes its workspace, source path, heading path, and exact line range.
 - **Scoped** — routing starts in the owning workspace and only crosses workspace boundaries when explicitly requested.
-- **Risk-aware** — high-risk routes surface L3 authority entries for manual verification.
+- **Risk-aware** — high-risk routes surface Ref (external authority) entries for manual verification.
 - **Agent-ready** — includes an `agent-workspace-init` Skill for creating and operating governed workspaces.
 
 > [!IMPORTANT]
@@ -31,17 +31,18 @@ MemRoute uses progressive context loading:
 | Layer | Purpose | Typical source |
 |---|---|---|
 | **L0** | Always-read rules and knowledge navigation | `AGENTS.md` |
-| **L1** | Task profile: goal, entities, environment, action, and risk | User request / task record |
-| **L2** | 3--8 routed evidence sections | `memory/`, current task, or selected task history |
-| **L3** | Original, mutable, or high-risk authorities | Source code, APIs, platform pages, live configuration, and operational systems |
+| **L1** | Confirmed stable facts, constraints, and runbooks | `memory/` |
+| **L2** | Task records and scenario plans | `tasks/`, `plans/` |
+| **Ref** (formerly L3) | Original, mutable, or high-risk authorities | Source code, APIs, platform pages, live configuration, and operational systems |
 
-The CLI indexes only Markdown in each enabled workspace's `AGENTS.md`, `memory/`, and `tasks/` paths. It creates heading-level chunks and classifies them as:
+The CLI indexes Markdown in each enabled workspace's `AGENTS.md`, `memory/`, `tasks/`, `plans/`, and `reference/` paths by default. Each workspace's `index_patterns` selects what to index: a plain pattern allows the path itself or any descendant, a `!`-prefixed pattern denies it, and a file must match at least one allow pattern and no deny pattern (checked in order, so a later deny wins over an earlier allow). Globs (`*`, `?`) are supported and matched per file. It creates heading-level chunks and classifies them as:
 
 - `route` — a row from the `## 知识导航` table in `AGENTS.md`.
 - `stable_fact` — reusable knowledge from `memory/`.
 - `runbook` — operational knowledge from `memory/`.
 - `task_experience` — task records under `tasks/`.
-- `external_authority` — an L3 verification entry derived from a source reference or knowledge-navigation boundary.
+- `plan` — scenario plans under `plans/`.
+- `external_authority` — a Ref verification entry derived from a source reference or knowledge-navigation boundary.
 
 ## Requirements
 
@@ -109,6 +110,11 @@ A collection can contain one or more independently owned workspaces.
 │   ├── tasks/
 │   │   └── investigate-timeout/
 │   │       └── task.md
+│   ├── plans/
+│   │   └── migrate-db/
+│   │       └── plan.md
+│   ├── reference/
+│   │   └── authorities.md
 │   └── scripts/
 │       └── investigate-timeout/
 └── .memroute/                  # generated, ignored by Git
@@ -121,8 +127,10 @@ Recommended ownership boundaries:
 | `AGENTS.md` | L0 rules, knowledge navigation, workspace boundaries, and safety constraints. |
 | `memory/` | Confirmed, reusable, and traceable facts or runbooks. |
 | `tasks/<task-name>/task.md` | Task-specific goal, evidence, decisions, and execution history. |
+| `plans/<scenario>/plan.md` | Scenario plans with `引用：` dependency declarations. |
+| `reference/` | External authority registries (Ref layer). |
 | `scripts/<task-name>/` | Scripts used only by that task. |
-| `.memroute/` | Generated Tantivy index and source-hash manifest; never a source of truth. |
+| `.memroute/` | Generated index, event log, dictionaries, and plan state; never a source of truth. |
 
 ## Configuration
 
@@ -140,12 +148,16 @@ ignore_paths = ["backups", "generated", "data", ".memroute", ".git"]
 name = "platform"
 path = "platform"
 enabled = true
+# Allow then deny: index everything under tasks/ except drafts.
+index_patterns = ["AGENTS.md", "memory/", "tasks/", "!tasks/draft/"]
 
 [[workspace]]
 name = "data"
 path = "data"
 enabled = true
 ```
+
+`index_patterns` defaults to `AGENTS.md`, `memory/`, `tasks/`, `plans/`, and `reference/` when omitted. `ignore_paths` still applies after the pattern allow/deny check.
 
 Also ignore the generated index in `<collection-root>/.gitignore`:
 
@@ -169,13 +181,18 @@ All commands accept `--root <collection-root>`. JSON output is intended for agen
 
 | Command | Purpose |
 |---|---|
-| `index [--force]` | Build or refresh the local index. Source hashes skip an unchanged collection unless `--force` is supplied. |
-| `search <query>` | Search indexed chunks by text, workspace, kind, entity, or environment. |
-| `route <query> --workspace <name>` | Generate a bounded L2 plan and, for high-risk work, L3 authority entries. |
-| `audit` | Find broken knowledge-navigation references, unrouted memory files, and collection-size warnings. |
+| `index [--force]` | Build or refresh the local index. Source hashes and dictionary fingerprints skip an unchanged collection unless `--force` is supplied. |
+| `route <query> [--workspace <name>]...` | Generate a bounded evidence plan (l1_context, l2_context, refs, dependencies, batches); `--lookup` switches to point lookup. |
+| `list [--workspace <name>] [--detail] [--paths-only]` | List documents, section-level knowledge points, or plain paths. |
+| `audit [--refs] [--deep]` | Find broken knowledge-navigation references, unrouted memory files, and collection-size warnings; `--refs` adds Ref integrity and freshness checks. |
 | `review --workspace <name> --task <task-name>` | Suggest reusable conclusions from a task record; it never edits knowledge files. |
 | `impact <path>` | Show indexed chunks and likely navigation entries affected by a source path. |
+| `feedback --request-id <id> --chunk <ref>... --outcome <outcome>` | Record how routed candidates were used; requires the local event log. |
 | `analyze [--workspace <name>]` | Summarize command durations, route coverage, candidate counts, feedback outcomes, and an effectiveness conclusion from the local event log. |
+| `vocab <list \| add \| remove \| stats \| export \| import>` | Manage protected entity terms and query-time synonyms; mutations rebuild the index. |
+| `plan check \| plan rebind <scenario> --workspace <name>` | Validate a plan's declared dependencies against current knowledge or rebind one to a new snapshot. |
+
+All commands accept `--json` for structured output and the global `--event-log <path|off>` option to redirect or disable the local event log.
 
 ### Index
 
@@ -184,43 +201,74 @@ memroute --root "$COLLECTION_ROOT" index
 memroute --root "$COLLECTION_ROOT" index --force
 ```
 
-### Search
-
-Use `--kind` more than once to combine types. Valid values are `route`, `stable-fact`, `runbook`, `task-experience`, and `external-authority`.
-
-```bash
-memroute --root "$COLLECTION_ROOT" \
-  search "timeout" \
-  --workspace platform \
-  --kind runbook \
-  --entity api-gateway \
-  --environment production \
-  --json
-```
-
 ### Route
 
-`route --limit` must be between **3** and **8**. The default scope is the owning workspace; use `--include-workspace` only when the workspace navigation or task boundary justifies it.
+In plan mode `route --limit` must be between **3** and **8**; `--lookup` is a point-lookup mode with a **1**--**64** range and skips plan policy and dependency assembly. `--workspace` is repeatable; omit it to search all enabled workspaces.
 
 ```bash
 memroute --root "$COLLECTION_ROOT" \
   route "migrate database storage" \
   --workspace platform \
+  --workspace data \
   --intent migrate \
   --entity database-cluster \
   --environment production \
-  --include-workspace data \
   --limit 6 \
   --risk high \
   --json
 ```
 
-For `--risk high`, MemRoute returns `l3_authorities` in addition to `route_matches` and `l2_context`. Before acting, open the cited original systems and verify current state, permissions, and change requirements.
+For `--risk high`, MemRoute returns `refs` (external authority entries) in addition to `l1_context` and `l2_context`. In plan mode the output also carries `dependencies` (with `VALID` / `CHANGED` / `BROKEN` / `UNDECLARED` / `UNVERIFIED` status) and `batches`. Before acting, open the cited original systems and verify current state, permissions, and change requirements.
+
+### List
+
+```bash
+memroute --root "$COLLECTION_ROOT" list --workspace platform --json
+memroute --root "$COLLECTION_ROOT" list --workspace platform --detail --json
+memroute --root "$COLLECTION_ROOT" list --workspace platform --paths-only
+memroute --root "$COLLECTION_ROOT" list --workspace platform platform/memory/api-operations.md#超时排查 --json
+```
+
+### Feedback
+
+```bash
+memroute --root "$COLLECTION_ROOT" \
+  feedback --request-id <request-id> --chunk 1,l2:2,l1:1,ref:1 --outcome used --json
+memroute --root "$COLLECTION_ROOT" \
+  feedback --request-id <request-id> --chunk-ids-file <path> --outcome needs-ref --json
+```
+
+`--chunk` accepts a `chunk_id`, a bare 1-based rank (l2), or `l1:N` / `l2:N` / `ref:N` (`l3:N` is a deprecated alias). Outcomes are `used`, `background`, `rejected`, `needs-ref` (alias `needs-l3`), and `blocked`; all except `blocked` require at least one candidate.
+
+### Vocabulary dictionaries
+
+Protected entity terms and query-time synonyms live in `.memroute/vocab/dictionaries.json`; mutations automatically rebuild the index when fingerprints change.
+
+```bash
+memroute --root "$COLLECTION_ROOT" vocab add --kind entity --source "L0" api-gateway --json
+memroute --root "$COLLECTION_ROOT" vocab add --kind synonym LogCenter 日志中心 --json
+memroute --root "$COLLECTION_ROOT" vocab stats --json
+memroute --root "$COLLECTION_ROOT" vocab export ./dictionaries.json --json
+memroute --root "$COLLECTION_ROOT" vocab import ./dictionaries.json --json
+```
+
+### Plan dependencies
+
+Scenario plans live in `<workspace>/plans/<scenario>/plan.md` and declare dependencies with `引用：` lines separated by `|` (`L1:path#heading`, `L2:path`, `Ref:path`, or a plain path defaulting to L1).
+
+```bash
+memroute --root "$COLLECTION_ROOT" plan check --workspace platform migrate-db --json
+memroute --root "$COLLECTION_ROOT" \
+  plan rebind --workspace platform migrate-db --dep 2 --to "L1:memory/api-operations.md#超时排查" --reason "anchor moved" --json
+```
+
+Snapshots are stored in `.memroute/plan-state/<workspace>/<scenario>.json`. A dependency with a matching snapshot is `VALID`; after the source changes it becomes `CHANGED` until `plan rebind` refreshes it. `plan check` exits with code 2 when any dependency is `CHANGED` or `BROKEN`.
 
 ### Audit, review, impact, and analyze
 
 ```bash
 memroute --root "$COLLECTION_ROOT" audit --json
+memroute --root "$COLLECTION_ROOT" audit --refs --deep --json
 
 memroute --root "$COLLECTION_ROOT" \
   review --workspace platform --task investigate-timeout --json
@@ -232,7 +280,7 @@ memroute --root "$COLLECTION_ROOT" analyze --json
 memroute --root "$COLLECTION_ROOT" analyze --workspace platform --json
 ```
 
-`analyze` reads the local event log only and emits `data_quality`, `metrics`, and `conclusion`. Focus on `data_quality.malformed_line_count`, `feedback_route_coverage_percent`, `used_candidate_rate_among_judged_percent`, and `conclusion`. When the conclusion is `insufficient_data`, `early_signal`, `insufficient_discrimination`, or `needs_attention`, keep recording `background`, `rejected`, or `needs-l3` feedback and fix log integrity or high-risk L3 coverage before treating the result as effective.
+`analyze` reads the local event log only and emits `data_quality`, `metrics`, and `conclusion`. Focus on `data_quality.malformed_line_count`, `feedback_route_coverage_percent`, `used_candidate_rate_among_judged_percent`, and `conclusion`. When the conclusion is `insufficient_data`, `early_signal`, `insufficient_discrimination`, or `needs_attention`, keep recording `background`, `rejected`, or `needs-ref` feedback and fix log integrity or high-risk Ref coverage before treating the result as effective.
 
 ## Agent Skill
 
@@ -244,7 +292,7 @@ skills/agent-workspace-init/SKILL.md
 
 Load or register that directory in an Agent-Skill-compatible environment. The Skill defines:
 
-- the L0--L3 context model;
+- the L0/L1/L2/Ref context model;
 - workspace and task directory conventions;
 - a minimal `memroute.toml` template;
 - task-start, high-risk verification, audit, impact, and review workflows;
@@ -259,7 +307,7 @@ MemRoute is designed to keep retrieval local, but the indexed source content rem
 - Do not place credentials, tokens, cookies, private keys, personal data, full sensitive request bodies, or private endpoints in indexed files.
 - Do not commit `.memroute/`, real task records, or an organization's `memroute.toml` and knowledge data to this public repository.
 - Treat index output as a pointer to evidence, not as authoritative content.
-- For production changes, permission changes, deletion, migration, or data-consistency work, use `--risk high` and verify the original L3 authority before making changes.
+- For production changes, permission changes, deletion, migration, or data-consistency work, use `--risk high` and verify the original Ref authority before making changes.
 
 ## Development
 

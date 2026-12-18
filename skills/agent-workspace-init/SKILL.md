@@ -29,11 +29,13 @@ description: 初始化 Agent workspace，建立知识分层、任务空间和 Me
 │   ├── AGENTS.md
 │   ├── memory/
 │   ├── tasks/<task-name>/task.md
+│   ├── plans/<scenario>/plan.md
+│   ├── reference/
 │   └── scripts/<task-name>/
-└── .memroute/
+└── .memroute/                  # 索引、manifest、事件日志、词典、plan-state
 ```
 
-`<collection-root>` 是多个可选 workspace 的注册根目录；`.memroute/` 保存 Tantivy 索引和 manifest，属于派生物，必须由 `.gitignore` 忽略。
+`<collection-root>` 是多个可选 workspace 的注册根目录；`.memroute/` 保存 Tantivy 索引、manifest、事件日志、词典与 plan 快照，属于派生物，必须由 `.gitignore` 忽略。
 
 ## 五类信息与加载策略
 
@@ -41,29 +43,31 @@ description: 初始化 Agent workspace，建立知识分层、任务空间和 Me
 |---|---|---|---|
 | 全局规则 | 安全约束、目录规范、代码引用规范、工作边界 | `AGENTS.md` | L0；每次任务加载，保持简短 |
 | 路由知识 | 主题入口、适用条件、跨 workspace 边界 | `AGENTS.md` 的“知识导航” | L0；由 MemRoute 建为 `route` 索引 |
-| 可复用长期知识 | 已确认的稳定事实、约束、操作手册与决策结论 | `memory/` | L2；索引为 `stable_fact` 或 `runbook` |
+| 可复用长期知识 | 已确认的稳定事实、约束、操作手册与决策结论 | `memory/` | L1；索引为 `stable_fact` 或 `runbook` |
 | 任务过程与产物 | 临时观察、任务拆解、证据、备份、脚本和生成物 | `tasks/`、`scripts/` | 当前任务默认加载；历史任务按需检索为 `task_experience` |
-| 权威外部来源 | 源码、OpenAPI、平台页面、运行数据和工单 | 源文档中的 URL、路径或锚点 | L3；索引为核验入口，不缓存敏感原文 |
+| 权威外部来源（Ref，原 L3） | 源码、OpenAPI、平台页面、运行数据和工单 | 源文档中的 URL、路径或锚点 | Ref；索引为核验入口，不缓存敏感原文 |
 
 ## 初始化步骤
 
 1. 确认 collection 根目录、workspace 名称、初始任务、环境、风险边界和允许的跨 workspace 关系；信息缺失时询问用户。
 2. 创建每个 workspace 的 `memory/`、`tasks/`、`scripts/`，以及初始任务的同名 `tasks/<task-name>/`、`scripts/<task-name>/`。
-3. 创建简短的 `AGENTS.md`，其中至少包含以下七个二级标题，表头逐字一致，不得改名或合并：
+3. 创建简短的 `AGENTS.md`，其中至少包含以下九个二级标题，表头逐字一致，不得改名或合并：
 
    | 必需二级标题 | 内容要求 |
    |---|---|
-   | `## 对象约束` | 本 workspace 管什么、不管什么 |
+   | `## 概述` | 本 workspace 的定位与范围 |
+   | `## 对象约束` | 目录、命名、引用与对象边界规则 |
    | `## 行为指引` | 开工前先定归属、未经真实验收不得声称完成等硬规则 |
-   | `## L0--L3` | 知识分层与按需加载策略 |
-   | `## 知识导航` | 路由表，每行一个主题 → L2 文件 → L3 核验边界（写法见下） |
-   | `## 跨 workspace 边界` | 哪些内容只按路径引用、哪些允许 `--include-workspace` |
-   | `## 代码引用要求` | 引用文件、章节、行号与命令输出的规范 |
-   | `## MemRoute 使用` | 命令模板、feedback 五档判定表、指标口径（见“任务开始流程”） |
+   | `## 五类信息与存放规则` | 全局规则、路由知识、长期知识、任务过程、权威外部来源五类信息的存放位置 |
+   | `## 知识分层与渐进式加载` | L0/L1/L2/Ref 分层、加载策略；跨 workspace 边界可作为其下三级标题 |
+   | `## MemRoute 检索与维护` | 命令模板、feedback 五档判定表、指标口径（见“任务开始流程”） |
+   | `## 知识导航` | 路由表，每行一个主题 → L1 稳定知识 → Ref 核验边界（写法见下） |
+   | `## 小规模治理边界` | 何时评估语义召回或混合检索升级 |
+   | `## 工作范围` | 本 workspace 负责与不负责的对象 |
 
-   “简短”只约束规则正文；`## 知识导航` 与 `## MemRoute 使用` 属操作约定，允许带表格与命令块，不得因精简而省略。
+   “简短”只约束规则正文；`## 知识导航` 与 `## MemRoute 检索与维护` 属操作约定，允许带表格与命令块，不得因精简而省略。涉及代码级约定时另加 `## 代码引用规范`。
 
-   **路由表只认 `## 知识导航`**：MemRoute 仅把表头逐字等于 `## 知识导航` 的二级标题下的表格解析为 `route` 索引行（见 `src/main.rs` 的 `parse_navigation_rows`）。不得使用 `## 知识导航补充`、`## 导航` 之类的变体，也不得把路由表放到其他章节——这些表格只会被当作 `stable_fact` 正文索引，不产生路由行，`audit` 与 `impact` 也看不到。
+   **路由表只认 `## 知识导航`**：MemRoute 仅把表头逐字等于 `## 知识导航` 的二级标题下的表格解析为 `route` 索引行（见 `src/source.rs` 的 `parse_navigation_rows`）。不得使用 `## 知识导航补充`、`## 导航` 之类的变体，也不得把路由表放到其他章节——这些表格只会被当作 `stable_fact` 正文索引，不产生路由行，`audit` 与 `impact` 也看不到。
 4. 在 `<collection-root>/memroute.toml` 注册每个 workspace；根 `.gitignore` 必须忽略 `.memroute/`。
 5. 只在已有可复用且可追溯事实时建立 `memory/` 内容；不要为占位创建空知识文件。
 6. 在 `tasks/<task-name>/task.md` 记录目标、拆解、环境、风险边界和已加载知识。
@@ -106,46 +110,44 @@ cargo install --path <memroute-repository> --force
 
 ### 本地事件日志与反馈
 
-MemRoute 默认在 `<collection-root>/.memroute/events.jsonl` 追加本地 JSONL 调用事件；该文件是派生数据，必须被忽略且不得上传。可用 `--event-log <local-jsonl>` 改用另一本地日志，或用 `--no-event-log` 关闭记录；关闭后不能使用 `feedback`。
+MemRoute 默认在 `<collection-root>/.memroute/events.jsonl` 追加本地 JSONL 调用事件；该文件是派生数据，必须被忽略且不得上传。可用 `--event-log <local-jsonl>` 改用另一本地日志，或用 `--event-log off` 关闭记录；关闭后不能使用 `feedback`。
 
 事件仅记录命令、耗时、索引指纹、workspace/scope、风险、候选 `chunk_id`、排名/类型，以及哈希化的 `task-id`/intent。不得记录任务摘要、查询、实体、环境值、路径、标题、正文、URL 或任何敏感数据。
 
-`route` 默认返回 `request_id` 和每个候选的 `chunk_id`。Agent 或调用方仅在实际阅读并判断候选后，通过 `memroute feedback` 更新使用记录，并使用**同一 collection 根目录和同一事件日志**回填。ID 必须从该次 route 输出的 `l2_context` / `l3_authorities` 原样取得，不得引用其他 route、重建后的检索结果或自行推导的 ID。相同 `request_id`、相同 outcome 的多个候选优先合并为一条命令并重复 `--chunk-id`，避免 `&&` 链中前一条失败阻断后续记录；回填后检查 JSON 输出：
+`route` 默认返回 `request_id` 和每个候选的 `chunk_id`（字段分 `l1_context` / `l2_context` / `refs`）。Agent 或调用方仅在实际阅读并判断候选后，通过 `memroute feedback` 更新使用记录，并使用**同一 collection 根目录和同一事件日志**回填。ID 必须从该次 route 输出的 `l1_context` / `l2_context` / `refs` 原样取得，不得引用其他 route、重建后的检索结果或自行推导的 ID。相同 `request_id`、相同 outcome 的多个候选优先合并为一条命令并重复 `--chunk`，避免 `&&` 链中前一条失败阻断后续记录；回填后检查 JSON 输出：
 
 ```bash
-memroute --root <collection-root> feedback --request-id <request-id> --chunk-id <chunk-id-1> --chunk-id <chunk-id-2> --outcome used --json
+memroute --root <collection-root> feedback --request-id <request-id> --chunk <chunk-id-1> --chunk <chunk-id-2> --outcome used --json
 ```
 
-两种等价的免抄写方式（可与 `--chunk-id` 混合使用）：
+等价的免抄写方式（`--chunk` 的值支持裸 rank（l2）、`l1:N`、`l2:N`、`ref:N`；`l3:N` 为 `ref:N` 的弃用别名；每个 `--chunk` 可用逗号分隔多个值）：
 
 ```bash
-# 按 rank 引用：N 为 l2_context 第 N 名（1-based），l3:N 为 l3_authorities 第 N 名
-memroute --root <collection-root> feedback --request-id <request-id> --chunk-index 1,3 --outcome used --json
-# L3 示例一：仅引用 L3 候选（可一次给多个）
-memroute --root <collection-root> feedback --request-id <request-id> --chunk-index l3:1,l3:2 --outcome needs-l3 --json
-# L3 示例二：L2 与 L3 混选（l2:N 与裸 N 等价）
-memroute --root <collection-root> feedback --request-id <request-id> --chunk-index l2:3,l3:1 --outcome background --json
+# 按 rank 引用：裸 N 为 l2_context 第 N 名；l1:N / ref:N 分别指向 l1_context / refs 第 N 名
+memroute --root <collection-root> feedback --request-id <request-id> --chunk 1,l2:2,l1:1,ref:1 --outcome used --json
+# Ref 下钻：needs-ref（needs-l3 为弃用别名）
+memroute --root <collection-root> feedback --request-id <request-id> --chunk ref:1,ref:2 --outcome needs-ref --json
 # 从文件读取 ID（一行一个；空行与 '#' 注释忽略）
 memroute --root <collection-root> feedback --request-id <request-id> --chunk-ids-file <path> --outcome used --json
 ```
 
-`outcome` 可为 `used`、`background`、`rejected`、`needs-l3`、`blocked`，判定口径如下：
+`outcome` 可为 `used`、`background`、`rejected`、`needs-ref`（`needs-l3` 为弃用别名）、`blocked`，判定口径如下：
 
 | outcome | 何时用 |
 |---|---|
 | `used` | 读了候选源文件后，其内容直接支撑了本次改动或结论 |
 | `rejected` | 读了候选但未采用（不相关、过期或有更权威来源） |
 | `background` | 只作背景/素材，未直接支撑改动 |
-| `needs-l3` | 候选不足以判断，必须下钻 L3（源文件、命令输出、官方文档） |
+| `needs-ref` | 候选不足以判断，必须下钻 Ref（源文件、命令输出、官方文档） |
 | `blocked` | 检索或工具链本身不可用，或安全边界要求停止执行 |
 
-`used`、`background`、`rejected`、`needs-l3` 必须至少通过 `--chunk-id` / `--chunk-ids-file` / `--chunk-index` 之一提供一个候选，CLI 会拒绝没有候选的 feedback；`blocked` 不接受任何 chunk-id。反馈只能引用该 `request_id` 的 L2/L3 候选，不可写解释文本或来源原文。事件为本地 append-only JSONL，CLI 已串行化并发写入。
+`used`、`background`、`rejected`、`needs-ref` 必须至少通过 `--chunk` 或 `--chunk-ids-file` 之一提供一个候选，CLI 会拒绝没有候选的 feedback；`blocked` 不接受任何候选。反馈只能引用该 `request_id` 的 l1/l2/ref 候选，不可写解释文本或来源原文。事件为本地 append-only JSONL，CLI 已串行化并发写入。
 
-`chunk_id` 是长十六进制串，人工抄写容易出错；报错会同时列出该 route 的可用候选与最近邻提示（`edit distance`）。优先用 `--chunk-index`（rank 即 route 输出里的 1-based 名次）或把 `route` 的整个 JSON 重定向到任务目录下的文件后用 `--chunk-ids-file` 回填，避免手工转录：
+`chunk_id` 是长十六进制串，人工抄写容易出错；报错会同时列出该 route 的可用候选与最近邻提示（`edit distance`）。优先用 `--chunk` 的 rank 形式（如 `l1:1`、`l2:2`、`ref:1`）或把 `route` 的整个 JSON 重定向到任务目录下的文件后用 `--chunk-ids-file` 回填，避免手工转录：
 
 ```bash
 memroute --root <collection-root> route "..." --workspace <workspace> --limit 3 --json > tasks/<task-name>/route-<request-id>.json
-python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["request_id"]); [print(c["chunk_id"]) for c in d.get("l2_context", [])]' tasks/<task-name>/route-<request-id>.json > tasks/<task-name>/feedback-chunk-ids.txt
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["request_id"]); [print(c["chunk_id"]) for k in ("l1_context","l2_context","refs") for c in d.get(k, [])]' tasks/<task-name>/route-<request-id>.json > tasks/<task-name>/feedback-chunk-ids.txt
 memroute --root <collection-root> feedback --request-id <request-id> --chunk-ids-file tasks/<task-name>/feedback-chunk-ids.txt --outcome used --json
 ```
 
@@ -153,16 +155,16 @@ memroute --root <collection-root> feedback --request-id <request-id> --chunk-ids
 
 1. 创建当前任务的 `tasks/<task-name>/`、`scripts/<task-name>/` 与 `task.md`。
 2. 读取所属 workspace 的 L0 `AGENTS.md`，从任务请求提取 L1：目标、实体、环境、动作、生命周期与风险。
-3. 运行 `index`，再执行以下路由命令，获取最多 3--8 个 L2 证据片段：
+3. 运行 `index`，再执行以下路由命令，获取最多 3--8 个证据片段：
 
 ```bash
 memroute --root <collection-root> route "<task-summary>" --workspace <workspace> --intent <action> --entity <entity> --environment <environment> --limit 3 --task-id <task-name> --json
 ```
 
-4. 仅当所属 workspace 的知识导航明确允许时，附加 `--include-workspace <workspace>` 扩大范围。
-5. 按路由输出中的 `path`、`heading_path` 与行号读取源内容；稳定事实和操作手册优先于任务经历。
-6. 涉及生产变更、权限、删除、迁移、数据一致性或其他高风险行为时，必须添加 `--risk high`，并读取返回的 L3 authority 入口、核验原始系统后再执行。
-7. 在 `task.md` 的“已加载知识”记录实际采用的文件路径、章节/行号和 L3 核验来源；每次 `route` 返回 `request_id` 后**本轮必须回填一次** `feedback`（按上节五档口径），在 `task.md` 记录对应的 `request_id` 与 outcome。一次 route 都没回填视为任务未完成。
+`--workspace` 可重复以包含多个 workspace；省略时检索全部已启用 workspace。`--lookup` 为点位查询模式（不做计划策略与依赖装配，limit 1--64）。
+4. 按路由输出中的 `path`、`heading_path` 与行号读取源内容；`l1_context`（稳定事实/手册）优先于 `l2_context`（任务经历/计划）。
+5. 涉及生产变更、权限、删除、迁移、数据一致性或其他高风险行为时，必须添加 `--risk high`，并读取返回的 `refs`（Ref 外部权威）入口、核验原始系统后再执行。
+6. 在 `task.md` 的“已加载知识”记录实际采用的文件路径、章节/行号和 Ref 核验来源；每次 `route` 返回 `request_id` 后**本轮必须回填一次** `feedback`（按上节五档口径），在 `task.md` 记录对应的 `request_id` 与 outcome。一次 route 都没回填视为任务未完成。
 
 ## 知识维护流程
 
@@ -170,26 +172,28 @@ memroute --root <collection-root> route "<task-summary>" --workspace <workspace>
 - 修改长期知识或知识导航后，执行 `impact <workspace>/<path> --json`，检查受影响的索引片段和路由。
 - 定期或实质更新后执行 `audit --json`，检查导航断链、无人路由的长期知识和规模阈值。
 - 任务结束后执行 `review --workspace <workspace> --task <task-name> --json`；该命令只提出候选，必须由人工确认可复用性、正确性和权威来源后，才更新 `memory/` 或 `AGENTS.md`。
+- 需要保护专有实体词（Appkey、Topic、脚本名）或在查询时扩展同义词时，用 `vocab add --kind entity|synonym ... --source <出处>` 维护 `.memroute/vocab/dictionaries.json`；词典只通过 `vocab` 命令修改，变更后 CLI 自动按需重建索引。
+- 需要收窄索引范围时，在 `memroute.toml` 的 workspace 中声明 `index_patterns`，按“先允许后拒绝”匹配（`!pattern` 为拒绝，glob 可用）；省略时默认覆盖 `AGENTS.md`、`memory/`、`tasks/`、`plans/`、`reference/`。
 
 ### AGENTS.md 自检
 
 初始化完成和每次修改 `AGENTS.md` 后逐项核对，`audit` 不检查这些项，只能手工或脚本核对：
 
-1. 七个必需二级标题全部存在且逐字一致：`## 对象约束`、`## 行为指引`、`## L0--L3`、`## 知识导航`、`## 跨 workspace 边界`、`## 代码引用要求`、`## MemRoute 使用`。写成“知识分层（L0--L3）”“代码与命令引用要求”这类近似名都算缺失。
+1. 九个必需二级标题全部存在且逐字一致：`## 概述`、`## 对象约束`、`## 行为指引`、`## 五类信息与存放规则`、`## 知识分层与渐进式加载`、`## MemRoute 检索与维护`、`## 知识导航`、`## 小规模治理边界`、`## 工作范围`。写成“知识分层（L0--L3）”“MemRoute 使用”这类近似名都算缺失。
 2. 所有路由表都位于 `## 知识导航` 之下；全文不得出现 `## 知识导航补充` 等变体表头承载路由行。
-3. `## MemRoute 使用` 至少含：`index` / `route` / `feedback` 命令模板、五档 outcome 判定表、以及“所有 outcome 都要 `--chunk-id`”的实测限制。
+3. `## MemRoute 检索与维护` 至少含：`index` / `route` / `feedback` 命令模板（`--event-log off`、`--chunk` 五类取值）、五档 outcome 判定表、以及“所有 outcome 都要通过 `--chunk` 或 `--chunk-ids-file` 提供候选”的实测限制。
 4. `memory/` 每新增一个文件，同步在 `## 知识导航` 补一行，再跑 `index` 与 `audit --json`，确认没有 `un_routed_memory_files`。
 
 ### 执行记录分析
 
-使用 `analyze` 汇总同一事件日志中的命令耗时、路由覆盖、L2/L3 候选量、反馈分布与按知识类型的 `used` 数量，并输出基于数据质量、反馈覆盖、高风险 L3 返回和反馈区分度的有效性结论。它仅读取本地脱敏事件日志，不会写入新事件：
+使用 `analyze` 汇总同一事件日志中的命令耗时、路由覆盖、l1/l2/ref 候选量、反馈分布与按知识类型的 `used` 数量，并输出基于数据质量、反馈覆盖、高风险 Ref 返回和反馈区分度的有效性结论。它仅读取本地脱敏事件日志，不会写入新事件：
 
 ```bash
 memroute --root <collection-root> analyze --json
 memroute --root <collection-root> analyze --workspace <workspace> --json
 ```
 
-优先关注 `data_quality.malformed_line_count`、`feedback_route_coverage_percent`、`used_candidate_rate_among_judged_percent` 与 `conclusion`。当结论为 `insufficient_data`、`early_signal`、`insufficient_discrimination` 或 `needs_attention` 时，不应据此认定检索质量已达标；应继续以实际判断结果回填 `background`、`rejected` 或 `needs-l3`，并修复日志完整性或高风险 L3 覆盖问题。只有 `effective` 且有足够样本与反馈覆盖时，才表示当前记录支持正向有效性结论。
+优先关注 `data_quality.malformed_line_count`、`feedback_route_coverage_percent`、`used_candidate_rate_among_judged_percent` 与 `conclusion`。当结论为 `insufficient_data`、`early_signal`、`insufficient_discrimination` 或 `needs_attention` 时，不应据此认定检索质量已达标；应继续以实际判断结果回填 `background`、`rejected` 或 `needs-ref`，并修复日志完整性或高风险 Ref 覆盖问题。只有 `effective` 且有足够样本与反馈覆盖时，才表示当前记录支持正向有效性结论。
 
 ## Task 文件模板
 
