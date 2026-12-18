@@ -13,7 +13,8 @@ description: 初始化 Agent workspace，建立知识分层、任务空间和 Me
 
 建立可持续维护的任务空间：知识可以增长，但每次任务只装配经过路由的最小证据上下文。
 
-- `AGENTS.md` 保存简短的全局规则和知识导航；`memory/` 保存已确认、可复用、可追溯的长期知识；`tasks/` 保存任务过程、证据和产物。
+- `AGENTS.md` **只维护规则，不维护知识导航**；`memory/` 保存已确认、可复用、可追溯的长期知识；`tasks/` 保存任务过程、证据和产物。
+- 知识导航一律通过 `memroute route` 检索；`route` 返回为空时，用 `memroute list` 列出该 workspace 的所有知识作为兜底，再按需阅读、回填 `feedback`。
 - 每项关键事实只保留一个 canonical 来源；源码、OpenAPI、运行平台、工单和其他外部系统仍是原始权威来源。
 - 临时观察、命令输出、备份、生成物和未确认推断留在任务目录，不能直接提升为长期事实。
 - 不记录密码、Cookie、Token、私钥、个人数据、内部地址或完整敏感请求体。
@@ -42,7 +43,7 @@ description: 初始化 Agent workspace，建立知识分层、任务空间和 Me
 | 类型 | 定义 | 默认位置 | 加载策略 |
 |---|---|---|---|
 | 全局规则 | 安全约束、目录规范、代码引用规范、工作边界 | `AGENTS.md` | L0；每次任务加载，保持简短 |
-| 路由知识 | 主题入口、适用条件、跨 workspace 边界 | `AGENTS.md` 的“知识导航” | L0；由 MemRoute 建为 `route` 索引 |
+| 路由知识 | 主题入口、适用条件、跨 workspace 边界 | 不落盘：由 `memroute route` 检索；为空时用 `memroute list` 兜底 | L1/L2；`memory/` 建为 `stable_fact`/`runbook`，`tasks/`、`plans/` 建为 `task_experience`/`plan` |
 | 可复用长期知识 | 已确认的稳定事实、约束、操作手册与决策结论 | `memory/` | L1；索引为 `stable_fact` 或 `runbook` |
 | 任务过程与产物 | 临时观察、任务拆解、证据、备份、脚本和生成物 | `tasks/`、`scripts/` | 当前任务默认加载；历史任务按需检索为 `task_experience` |
 | 权威外部来源（Ref，原 L3） | 源码、OpenAPI、平台页面、运行数据和工单 | 源文档中的 URL、路径或锚点 | Ref；索引为核验入口，不缓存敏感原文 |
@@ -51,7 +52,7 @@ description: 初始化 Agent workspace，建立知识分层、任务空间和 Me
 
 1. 确认 collection 根目录、workspace 名称、初始任务、环境、风险边界和允许的跨 workspace 关系；信息缺失时询问用户。
 2. 创建每个 workspace 的 `memory/`、`tasks/`、`scripts/`，以及初始任务的同名 `tasks/<task-name>/`、`scripts/<task-name>/`。
-3. 创建简短的 `AGENTS.md`，其中至少包含以下九个二级标题，表头逐字一致，不得改名或合并：
+3. 创建简短的 `AGENTS.md`，其中至少包含以下八个二级标题，表头逐字一致，不得改名或合并：
 
    | 必需二级标题 | 内容要求 |
    |---|---|
@@ -60,14 +61,13 @@ description: 初始化 Agent workspace，建立知识分层、任务空间和 Me
    | `## 行为指引` | 开工前先定归属、未经真实验收不得声称完成等硬规则 |
    | `## 五类信息与存放规则` | 全局规则、路由知识、长期知识、任务过程、权威外部来源五类信息的存放位置 |
    | `## 知识分层与渐进式加载` | L0/L1/L2/Ref 分层、加载策略；跨 workspace 边界可作为其下三级标题 |
-   | `## MemRoute 检索与维护` | 命令模板、feedback 五档判定表、指标口径（见“任务开始流程”） |
-   | `## 知识导航` | 路由表，每行一个主题 → L1 稳定知识 → Ref 核验边界（写法见下） |
+   | `## MemRoute 检索与维护` | 命令模板、feedback 五档判定表、指标口径、`route` 为空时 `list` 兜底的检索流程（见“任务开始流程”） |
    | `## 小规模治理边界` | 何时评估语义召回或混合检索升级 |
    | `## 工作范围` | 本 workspace 负责与不负责的对象 |
 
-   “简短”只约束规则正文；`## 知识导航` 与 `## MemRoute 检索与维护` 属操作约定，允许带表格与命令块，不得因精简而省略。涉及代码级约定时另加 `## 代码引用规范`。
+   “简短”只约束规则正文；`## MemRoute 检索与维护` 属操作约定，允许带表格与命令块，不得因精简而省略。涉及代码级约定时另加 `## 代码引用规范`。
 
-   **路由表只认 `## 知识导航`**：MemRoute 仅把表头逐字等于 `## 知识导航` 的二级标题下的表格解析为 `route` 索引行（见 `src/source.rs` 的 `parse_navigation_rows`）。不得使用 `## 知识导航补充`、`## 导航` 之类的变体，也不得把路由表放到其他章节——这些表格只会被当作 `stable_fact` 正文索引，不产生路由行，`audit` 与 `impact` 也看不到。
+   **AGENTS.md 只维护规则，不维护知识导航**：不得在 `AGENTS.md` 中写入“知识导航表”、主题 → 知识文件 → Ref 边界之类的大段导航文本，也不得使用 `## 知识导航`、`## 知识导航补充`、`## 导航` 等标题承载路由表。知识导航一律通过 `memroute route` 检索（`memory/` 的 `stable_fact`/`runbook` 与 `tasks/`、`plans/` 的 `task_experience`/`plan` 都是召回候选）；`route` 返回为空时，用 `memroute list --workspace <workspace>` 列出该 workspace 的全部知识再按需阅读。`AGENTS.md` 只写“何时、如何检索”，不写“知识在哪”。
 4. 在 `<collection-root>/memroute.toml` 注册每个 workspace；根 `.gitignore` 必须忽略 `.memroute/`。
 5. 只在已有可复用且可追溯事实时建立 `memory/` 内容；不要为占位创建空知识文件。
 6. 在 `tasks/<task-name>/task.md` 记录目标、拆解、环境、风险边界和已加载知识。
@@ -162,6 +162,18 @@ memroute --root <collection-root> route "<task-summary>" --workspace <workspace>
 ```
 
 `--workspace` 可重复以包含多个 workspace；省略时检索全部已启用 workspace。`--lookup` 为点位查询模式（不做计划策略与依赖装配，limit 1--64）。
+
+   若 `route` 的 `l1_context`、`l2_context`、`refs` 全为空（或召回明显不相关），不要回头依赖 `AGENTS.md` 的导航表，改用 `list` 列出该 workspace 的全部知识，再从中挑选候选并阅读：
+
+   ```bash
+   memroute --root <collection-root> list --workspace <workspace> --json
+   # 只需路径清单时
+   memroute --root <collection-root> list --workspace <workspace> --paths-only
+   # 需要摘要/详情时
+   memroute --root <collection-root> list --workspace <workspace> --detail --json
+   ```
+
+   `list` 支持 `workspace`（列出 workspace 全部）、`path`（列出某目录）与 `#heading`（列出某标题）目标。`route` 为空时按 `blocked` 回填 `feedback` 并在 `task.md` 记录兜底所用的 `list` 目标；若 `route` 有候选但未采用，按 `rejected`/`background`/`needs-ref` 回填，不得跳过。
 4. 按路由输出中的 `path`、`heading_path` 与行号读取源内容；`l1_context`（稳定事实/手册）优先于 `l2_context`（任务经历/计划）。
 5. 涉及生产变更、权限、删除、迁移、数据一致性或其他高风险行为时，必须添加 `--risk high`，并读取返回的 `refs`（Ref 外部权威）入口、核验原始系统后再执行。
 6. 在 `task.md` 的“已加载知识”记录实际采用的文件路径、章节/行号和 Ref 核验来源；每次 `route` 返回 `request_id` 后**本轮必须回填一次** `feedback`（按上节五档口径），在 `task.md` 记录对应的 `request_id` 与 outcome。一次 route 都没回填视为任务未完成。
@@ -169,8 +181,8 @@ memroute --root <collection-root> route "<task-summary>" --workspace <workspace>
 ## 知识维护流程
 
 - 更新 `memory/`、`AGENTS.md` 或任务记录后运行 `index`；source hash 会跳过未变化的输入。
-- 修改长期知识或知识导航后，执行 `impact <workspace>/<path> --json`，检查受影响的索引片段和路由。
-- 定期或实质更新后执行 `audit --json`，检查导航断链、无人路由的长期知识和规模阈值。
+- 修改长期知识后，执行 `impact <workspace>/<path> --json`，检查受影响的索引片段。
+- 定期或实质更新后执行 `audit --json`，检查引用的断链和规模阈值。因 `AGENTS.md` 不再维护知识导航，`audit` 报出的 `un_routed_memory_files` 属预期提示（无导航行引用 `memory/` 文件），不作为缺陷处理；需要确认知识可检索时，用 `memroute list --workspace <workspace>` 查看全部知识或用 `route` 做召回验证。
 - 任务结束后执行 `review --workspace <workspace> --task <task-name> --json`；该命令只提出候选，必须由人工确认可复用性、正确性和权威来源后，才更新 `memory/` 或 `AGENTS.md`。
 - 需要保护专有实体词（Appkey、Topic、脚本名）或在查询时扩展同义词时，用 `vocab add --kind entity|synonym ... --source <出处>` 维护 `.memroute/vocab/dictionaries.json`；词典只通过 `vocab` 命令修改，变更后 CLI 自动按需重建索引。
 - 需要收窄索引范围时，在 `memroute.toml` 的 workspace 中声明 `index_patterns`，按“先允许后拒绝”匹配（`!pattern` 为拒绝，glob 可用）；省略时默认覆盖 `AGENTS.md`、`memory/`、`tasks/`、`plans/`、`reference/`。
@@ -179,10 +191,10 @@ memroute --root <collection-root> route "<task-summary>" --workspace <workspace>
 
 初始化完成和每次修改 `AGENTS.md` 后逐项核对，`audit` 不检查这些项，只能手工或脚本核对：
 
-1. 九个必需二级标题全部存在且逐字一致：`## 概述`、`## 对象约束`、`## 行为指引`、`## 五类信息与存放规则`、`## 知识分层与渐进式加载`、`## MemRoute 检索与维护`、`## 知识导航`、`## 小规模治理边界`、`## 工作范围`。写成“知识分层（L0--L3）”“MemRoute 使用”这类近似名都算缺失。
-2. 所有路由表都位于 `## 知识导航` 之下；全文不得出现 `## 知识导航补充` 等变体表头承载路由行。
-3. `## MemRoute 检索与维护` 至少含：`index` / `route` / `feedback` 命令模板（`--event-log off`、`--chunk` 五类取值）、五档 outcome 判定表、以及“所有 outcome 都要通过 `--chunk` 或 `--chunk-ids-file` 提供候选”的实测限制。
-4. `memory/` 每新增一个文件，同步在 `## 知识导航` 补一行，再跑 `index` 与 `audit --json`，确认没有 `un_routed_memory_files`。
+1. 八个必需二级标题全部存在且逐字一致：`## 概述`、`## 对象约束`、`## 行为指引`、`## 五类信息与存放规则`、`## 知识分层与渐进式加载`、`## MemRoute 检索与维护`、`## 小规模治理边界`、`## 工作范围`。写成“知识分层（L0--L3）”“MemRoute 使用”这类近似名都算缺失。
+2. `AGENTS.md` 只维护规则、不维护知识导航：全文不得出现 `## 知识导航`、`## 知识导航补充`、`## 导航` 等承载路由表的标题，也不得写入“主题 → 知识文件 → Ref 边界”之类的大段导航文本；知识一律通过 `memroute route` 检索、为空时用 `memroute list` 列出。
+3. `## MemRoute 检索与维护` 至少含：`index` / `route` / `list` / `feedback` 命令模板（`--event-log off`、`--chunk` 五类取值）、五档 outcome 判定表、“所有 outcome 都要通过 `--chunk` 或 `--chunk-ids-file` 提供候选”的实测限制，以及“`route` 返回为空时用 `list` 兜底”的检索流程。
+4. `memory/` 每新增一个文件，运行 `index` 后用 `memroute list --workspace <workspace>` 确认该文件已被索引并可列出（或 `route` 能召回）；`audit` 报 `un_routed_memory_files` 属预期提示，不要求补导航行。
 
 ### 执行记录分析
 
