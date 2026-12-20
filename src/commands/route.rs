@@ -1,12 +1,9 @@
 use std::{collections::HashSet, fs, path::Path, time::Instant};
 
 use anyhow::{Result, bail};
-use policy_kernel::{
-    constants::{
-        KIND_EXTERNAL_AUTHORITY, KIND_PLAN, KIND_RUNBOOK, KIND_STABLE_FACT, KIND_TASK_EXPERIENCE,
-        PLANS_DIR, TASKS_DIR,
-    },
-    heading::markdown_headings,
+use policy_kernel::constants::{
+    KIND_EXTERNAL_AUTHORITY, KIND_PLAN, KIND_RUNBOOK, KIND_STABLE_FACT, KIND_TASK_EXPERIENCE,
+    PLANS_DIR, TASKS_DIR,
 };
 use serde::Serialize;
 
@@ -337,7 +334,7 @@ pub(crate) fn route_dependencies(
     dependencies
 }
 
-/// Batch summaries declared in `tasks/<task>/batches.md` (`## <id> <title>`).
+/// Batch summaries declared in `tasks/<task>/batch.md` (`## 批次 N：<标题>`; legacy `batches.md` fallback).
 pub(crate) fn route_batches(
     root: &Path,
     config: &Config,
@@ -358,16 +355,11 @@ pub(crate) fn route_batches(
         let Ok(workspace) = require_workspace(config, &result.workspace) else {
             continue;
         };
-        let batches_path = root
-            .join(&workspace.path)
-            .join(TASKS_DIR)
-            .join(&task)
-            .join("batches.md");
-        let batches = if batches_path.is_file() {
-            parse_batch_summaries(&batches_path)
-        } else {
-            Vec::new()
-        };
+        let batches =
+            crate::commands::batch::task_batch_summaries(&root.join(&workspace.path), &task)
+                .into_iter()
+                .map(|(id, title)| BatchSummary { id, title })
+                .collect();
         output.push(TaskBatches { task, batches });
     }
     output
@@ -387,26 +379,6 @@ pub(crate) fn scenario_of(path: &str) -> Option<String> {
         (Some(TASKS_DIR | PLANS_DIR), Some(name)) => Some(name.to_owned()),
         _ => None,
     }
-}
-
-pub(crate) fn parse_batch_summaries(path: &Path) -> Vec<BatchSummary> {
-    let Ok(content) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    markdown_headings(&content.lines().collect::<Vec<_>>())
-        .into_iter()
-        .filter(|heading| heading.level == 2)
-        .map(|heading| {
-            let (id, title) = heading
-                .title
-                .split_once(' ')
-                .unwrap_or((heading.title.as_str(), ""));
-            BatchSummary {
-                id: id.to_owned(),
-                title: title.trim().to_owned(),
-            }
-        })
-        .collect()
 }
 
 pub(crate) fn build_route_query(args: &RouteArgs) -> String {

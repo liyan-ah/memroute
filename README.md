@@ -127,7 +127,7 @@ Recommended ownership boundaries:
 | `AGENTS.md` | L0 rules, knowledge navigation, workspace boundaries, and safety constraints. |
 | `memory/` | Confirmed, reusable, and traceable facts or runbooks. |
 | `tasks/<task-name>/task.md` | Task-specific goal, evidence, decisions, and execution history. |
-| `plans/<scenario>/plan.md` | Scenario plans with `引用：` dependency declarations. |
+| `plans/<scenario>/plan.md` | Scenario plans with `## 依赖` dependency declarations. |
 | `reference/` | External authority registries (Ref layer). |
 | `scripts/<task-name>/` | Scripts used only by that task. |
 | `.memroute/` | Generated index, event log, dictionaries, and plan state; never a source of truth. |
@@ -184,15 +184,21 @@ All commands accept `--root <collection-root>`. JSON output is intended for agen
 | `index [--force]` | Build or refresh the local index. Source hashes and dictionary fingerprints skip an unchanged collection unless `--force` is supplied. |
 | `route <query> [--workspace <name>]...` | Generate a bounded evidence plan (l1_context, l2_context, refs, dependencies, batches); `--lookup` switches to point lookup. |
 | `list [--workspace <name>] [--detail] [--paths-only]` | List documents, section-level knowledge points, or plain paths. |
-| `audit [--refs] [--deep]` | Find broken knowledge-navigation references, unrouted memory files, and collection-size warnings; `--refs` adds Ref integrity and freshness checks. |
+| `audit [--refs] [--fingerprints] [--deep]` | Find broken knowledge-navigation references, unrouted memory files, and collection-size warnings; `--refs` adds Ref integrity and freshness checks; `--fingerprints` validates inline `@sha256:<hex>` content fingerprints on every `## 依赖` declaration (exit code 2 when any is `CHANGED` or `BROKEN`). |
 | `review --workspace <name> --task <task-name>` | Suggest reusable conclusions from a task record; it never edits knowledge files. |
 | `impact <path>` | Show indexed chunks and likely navigation entries affected by a source path. |
 | `feedback --request-id <id> --chunk <ref>... --outcome <outcome>` | Record how routed candidates were used; requires the local event log. |
 | `analyze [--workspace <name>]` | Summarize command durations, route coverage, candidate counts, feedback outcomes, and an effectiveness conclusion from the local event log. |
 | `vocab <list \| add \| remove \| stats \| export \| import>` | Manage protected entity terms and query-time synonyms; mutations rebuild the index. |
 | `plan check \| plan rebind <scenario> --workspace <name>` | Validate a plan's declared dependencies against current knowledge or rebind one to a new snapshot. |
+| `create <memory \| task \| plan \| ref>` | Create a knowledge file from the fixed section template (`memory/<topic>.md`, `tasks/<task>/task.md` + `scripts/<task>/`, `plans/<scenario>/plan.md`, `reference/<name>.md`). |
+| `update <memory \| task \| plan \| ref>` | Replace or append a fixed section (body via `--from-file`/`--stdin`, `--expected-hash` optimistic lock), edit metadata, or add/remove `## 依赖` declarations. |
+| `delete <memory \| task \| plan \| ref>` | Delete a section or file; `--dry-run` (default) lists dependents, `--yes` executes, `--force` overrides pinned `@sha256` dependents. `delete task` keeps `batch.md` and `scripts/` unless `--with-batch`/`--with-scripts` is given. |
+| `batch <add \| finish \| update \| append \| list \| remove>` | Maintain `tasks/<task>/batch.md`: one `## 批次 N：<标题>` block per batch with `开始时间`/`结束时间`/`步骤`/`推进结果` and append-only record lines. |
 
 All commands accept `--json` for structured output and the global `--event-log <path|off>` option to redirect or disable the local event log.
+
+Managed knowledge files (`memory/`, `tasks/`, `plans/`, `reference/`) should be created, modified, dependency-edited, and deleted through `memroute create/update/delete/batch` only — not edited directly. The CLI does not currently reject out-of-band edits, so this is a caller/agent governance rule (see the `agent-workspace-init` skill): direct edits skip section/dependency validation, the `--expected-hash` optimistic lock, and the automatic `index` / `plan check` hooks, and leave no event-log record.
 
 ### Index
 
@@ -254,7 +260,9 @@ memroute --root "$COLLECTION_ROOT" vocab import ./dictionaries.json --json
 
 ### Plan dependencies
 
-Scenario plans live in `<workspace>/plans/<scenario>/plan.md` and declare dependencies with `引用：` lines separated by `|` (`L1:path#heading`, `L2:path`, `Ref:path`, or a plain path defaulting to L1).
+Scenario plans live in `<workspace>/plans/<scenario>/plan.md` and declare dependencies in the `## 依赖` section as list items such as ``- `L1:memory/x.md#heading@sha256:<hex>` — purpose`` (`L1:path#heading`, `L2:path` only in tasks, `Ref:path`, or a plain path defaulting to L1). The `## 依赖` section is the only place dependency declarations are read from: it must be the unique level-two `## 依赖` section of the document (a duplicated section is treated as having no declarations), dependency-like lines elsewhere are ignored, and the section is not indexed. The declaration format is fixed: one `-` or `*` list item per dependency, optional purpose after `—`/`–`, level prefix required and limited to the levels allowed per document kind (plan rejects `L2`).
+
+Any declaration target may carry an inline content fingerprint: `L1:memory/x.md#heading@sha256:<hex>`. The hash is `content_hash` of the resolved section body, the same value printed by `memroute list --workspace <ws> <ws>/<path>#<heading> --json` (or a section's `content_hash` from `list --detail`). An inline fingerprint takes precedence over the `.memroute/plan-state` snapshot: with a matching body the dependency is `VALID`, a changed body is `CHANGED`, and an unresolvable target is `BROKEN`. `audit --fingerprints` validates inline fingerprints on `## 依赖` declarations in every workspace document and exits with code 2 when any is `CHANGED` or `BROKEN`.
 
 ```bash
 memroute --root "$COLLECTION_ROOT" plan check --workspace platform migrate-db --json
@@ -269,6 +277,7 @@ Snapshots are stored in `.memroute/plan-state/<workspace>/<scenario>.json`. A de
 ```bash
 memroute --root "$COLLECTION_ROOT" audit --json
 memroute --root "$COLLECTION_ROOT" audit --refs --deep --json
+memroute --root "$COLLECTION_ROOT" audit --fingerprints --json
 
 memroute --root "$COLLECTION_ROOT" \
   review --workspace platform --task investigate-timeout --json

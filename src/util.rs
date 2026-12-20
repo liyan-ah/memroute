@@ -57,3 +57,112 @@ pub(crate) fn epoch_seconds() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
+
+/// Local calendar date `YYYY-MM-DD` for an epoch timestamp in seconds.
+pub(crate) fn date_from_epoch(epoch_secs: u64) -> String {
+    let days = i64::try_from(epoch_secs / 86_400).unwrap_or(i64::MAX);
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Local `YYYY-MM-DD HH:MM` for an epoch timestamp in seconds (UTC).
+pub(crate) fn datetime_from_epoch(epoch_secs: u64) -> String {
+    let seconds = epoch_secs % 86_400;
+    format!(
+        "{} {:02}:{:02}",
+        date_from_epoch(epoch_secs),
+        seconds / 3600,
+        (seconds % 3600) / 60
+    )
+}
+
+pub(crate) fn today() -> String {
+    date_from_epoch(epoch_seconds())
+}
+
+pub(crate) fn now_stamp() -> String {
+    datetime_from_epoch(epoch_seconds())
+}
+
+/// Validate a `YYYY-MM-DD` or `YYYY-MM-DD HH:MM` timestamp.
+pub(crate) fn is_valid_stamp(value: &str) -> bool {
+    let value = value.trim();
+    let (date, time) = match value.split_once(' ') {
+        Some((date, time)) => (date, Some(time)),
+        None => (value, None),
+    };
+    let mut parts = date.split('-');
+    let (Some(year), Some(month), Some(day), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    if year.len() != 4 || month.len() != 2 || day.len() != 2 {
+        return false;
+    }
+    let (Ok(year), Ok(month), Ok(day)) = (
+        year.parse::<u32>(),
+        month.parse::<u32>(),
+        day.parse::<u32>(),
+    ) else {
+        return false;
+    };
+    let _ = year;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return false;
+    }
+    if let Some(time) = time {
+        let mut parts = time.split(':');
+        let (Some(hour), Some(minute), None) = (parts.next(), parts.next(), parts.next()) else {
+            return false;
+        };
+        if hour.len() != 2 || minute.len() != 2 {
+            return false;
+        }
+        let (Ok(hour), Ok(minute)) = (hour.parse::<u32>(), minute.parse::<u32>()) else {
+            return false;
+        };
+        if hour > 23 || minute > 59 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Howard Hinnant's `civil_from_days`: days since 1970-01-01 to `(y, m, d)`.
+const fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn epoch_formatting_matches_known_dates() {
+        assert_eq!(date_from_epoch(0), "1970-01-01");
+        assert_eq!(datetime_from_epoch(0), "1970-01-01 00:00");
+        assert_eq!(date_from_epoch(1_700_000_000), "2023-11-14");
+        assert_eq!(datetime_from_epoch(1_700_000_000), "2023-11-14 22:13");
+    }
+
+    #[test]
+    fn stamps_validate_dates_and_times() {
+        assert!(is_valid_stamp("2026-01-31"));
+        assert!(is_valid_stamp("2026-01-31 09:05"));
+        assert!(!is_valid_stamp("2026-1-31"));
+        assert!(!is_valid_stamp("2026-01-31 24:00"));
+        assert!(!is_valid_stamp("2026-01-31 10:60"));
+        assert!(!is_valid_stamp("2026-13-01"));
+        assert!(!is_valid_stamp("2026-01-31 10"));
+    }
+}

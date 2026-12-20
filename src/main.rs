@@ -5,7 +5,9 @@ mod dependency;
 mod events;
 mod manifest;
 mod search;
+mod section;
 mod source;
+mod template;
 mod util;
 mod vocab;
 
@@ -48,5 +50,17 @@ fn main() -> Result<()> {
         }
         Command::Vocab(args) => commands::vocab::vocab_command(&root, &config, args),
         Command::Plan(args) => commands::plan::plan_command(&root, &config, args),
+        Command::Create(args) => {
+            commands::write::create_command(&root, &config, args, event_log.as_ref())
+        }
+        Command::Update(args) => {
+            commands::write::update_command(&root, &config, args, event_log.as_ref())
+        }
+        Command::Delete(args) => {
+            commands::write::delete_command(&root, &config, args, event_log.as_ref())
+        }
+        Command::Batch(args) => {
+            commands::batch::batch_command(&root, &config, args, event_log.as_ref())
+        }
     }
 }

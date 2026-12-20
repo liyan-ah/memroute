@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::Write,
     path::Path,
     time::Instant,
 };
@@ -21,7 +22,7 @@ use crate::{
     manifest::read_manifest,
     search::{Fields, all_documents, ensure_index, open_index},
     source::{collect_sources, extract_markdown_paths, parse_metadata, parse_navigation_rows},
-    util::{epoch_seconds, print_output},
+    util::{content_hash, epoch_seconds, print_output},
 };
 
 #[derive(Debug, Serialize)]
@@ -35,6 +36,34 @@ pub(crate) struct AuditOutput {
     warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     references: Option<RefAuditReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fingerprints: Option<FingerprintAuditReport>,
+}
+
+/// Result of validating inline `@sha256:<hex>` fingerprints on `## 依赖`
+/// declarations across all workspace documents.
+#[derive(Debug, Serialize, Default)]
+pub(crate) struct FingerprintAuditReport {
+    checked: usize,
+    valid: Vec<FingerprintCheck>,
+    changed: Vec<FingerprintCheck>,
+    broken: Vec<FingerprintCheck>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct FingerprintCheck {
+    workspace: String,
+    declared_by: String,
+    target: String,
+    expected_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current_sha256: Option<String>,
+}
+
+impl FingerprintAuditReport {
+    pub(crate) const fn is_clean(&self) -> bool {
+        self.changed.is_empty() && self.broken.is_empty()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -119,6 +148,52 @@ pub(crate) fn audit_references(root: &Path, config: &Config, deep: bool) -> Resu
         unverified_external,
         note,
     })
+}
+
+/// Validate inline `@sha256:<hex>` fingerprints on every `## 依赖` declaration
+/// found in indexed workspace documents.
+pub(crate) fn audit_fingerprints(root: &Path, config: &Config) -> Result<FingerprintAuditReport> {
+    let sources = collect_sources(root, config)?;
+    let mut report = FingerprintAuditReport::default();
+    for source in sources {
+        let Ok(workspace) = workspace_for_path(root, config, &source) else {
+            continue;
+        };
+        let workspace_root = root.join(&workspace.path);
+        let relative = relative_path(&workspace_root, &source).unwrap_or_default();
+        let content = fs::read_to_string(&source).unwrap_or_default();
+        for declaration in parse_declarations(&content) {
+            let Some(expected) = declaration.expected_sha256.as_ref() else {
+                continue;
+            };
+            report.checked += 1;
+            let resolved = resolve_target(&workspace_root, &declaration.target);
+            if !resolved.exists || (resolved.heading_requested && !resolved.heading_found) {
+                report.broken.push(FingerprintCheck {
+                    workspace: workspace.name.clone(),
+                    declared_by: relative.clone(),
+                    target: declaration.target.clone(),
+                    expected_sha256: expected.clone(),
+                    current_sha256: None,
+                });
+                continue;
+            }
+            let current = resolved.body.as_ref().map(|body| content_hash(body));
+            let check = FingerprintCheck {
+                workspace: workspace.name.clone(),
+                declared_by: relative.clone(),
+                target: declaration.target.clone(),
+                expected_sha256: expected.clone(),
+                current_sha256: current.clone(),
+            };
+            if current.as_deref() == Some(expected.as_str()) {
+                report.valid.push(check);
+            } else {
+                report.changed.push(check);
+            }
+        }
+    }
+    Ok(report)
 }
 
 /// Days between a `YYYY-MM-DD` date and today; `None` for unrecognized input.
@@ -256,6 +331,14 @@ pub(crate) fn audit_command(
     } else {
         None
     };
+    let fingerprints = if args.fingerprints {
+        Some(audit_fingerprints(root, config)?)
+    } else {
+        None
+    };
+    let fingerprint_failure = fingerprints
+        .as_ref()
+        .is_some_and(|report| !report.is_clean());
     let output = AuditOutput {
         indexed_chunks: chunks.len(),
         indexed_sources: sources.len(),
@@ -265,6 +348,7 @@ pub(crate) fn audit_command(
         memory_file_count,
         warnings,
         references,
+        fingerprints,
     };
     let manifest = read_manifest(&root.join(&config.manifest_path))?;
     emit_command_invocation(
@@ -275,5 +359,10 @@ pub(crate) fn audit_command(
         None,
         Some(output.indexed_chunks),
     )?;
-    print_output(&output)
+    print_output(&output)?;
+    if fingerprint_failure {
+        Write::flush(&mut std::io::stdout())?;
+        std::process::exit(2);
+    }
+    Ok(())
 }

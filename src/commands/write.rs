@@ -1,0 +1,1414 @@
+//! `create` / `update` / `delete`: template-based knowledge file writers.
+//!
+//! Every writer locates fixed sections through `policy_kernel::heading`
+//! (sections are computed on the fly; no table of contents is stored or
+//! inserted into user files), validates the section against the kind's
+//! template, writes, reparses to confirm only the target changed, then
+//! rebuilds the index and emits a content-free event.
+
+use std::{
+    fs,
+    io::Read as _,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+use anyhow::{Context, Result, bail};
+use policy_kernel::path::relative_path;
+use serde::Serialize;
+
+use crate::{
+    cli::{
+        CreateArgs, CreateCommand, DeleteArgs, DeleteCommand, MemoryKindArg, SectionUpdateArgs,
+        UpdateArgs, UpdateCommand,
+    },
+    commands::{
+        index::rebuild_index,
+        plan::{check_plan_dependencies, delete_plan_state},
+    },
+    config::{Config, require_workspace},
+    dependency::{parse_declaration_lines, resolve_target},
+    events::{EventLog, emit_command_invocation},
+    manifest::read_manifest,
+    section::{
+        add_dependency, add_new_section, append_to_section, delete_section, find_fixed_section,
+        normalize_replacement, remove_dependency, replace_section_body, validate_section_name,
+        verify_expected_hash,
+    },
+    template::{
+        HeaderInput, KnowledgeKind, batch_path, memory_kind_of, memory_path, plan_path,
+        reference_path, render_header, render_skeleton, task_path, task_scripts_dir, validate_name,
+    },
+    util::{content_hash, epoch_millis, is_valid_stamp, print_output, today, value_fingerprint},
+};
+
+const WRITE_EVENT_TYPE: &str = "knowledge_write";
+
+/// Content-free description of one knowledge write action. It records only
+/// the command, workspace, kind, hashed path, content hash, and action.
+#[derive(Debug, Serialize)]
+pub(crate) struct KnowledgeWriteEvent {
+    schema_version: u8,
+    event_type: String,
+    timestamp_epoch_millis: u64,
+    command: String,
+    workspace: String,
+    kind: String,
+    path_hash: String,
+    content_hash: String,
+    action: String,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct WriteOutput {
+    action: String,
+    kind: String,
+    workspace: String,
+    path: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sections: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    index_status: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    notes: Vec<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_write_event(
+    event_log: Option<&EventLog>,
+    command: &str,
+    workspace: &str,
+    kind: &str,
+    path: &str,
+    content: &str,
+    action: &str,
+) -> Result<()> {
+    if let Some(event_log) = event_log {
+        event_log.append(&KnowledgeWriteEvent {
+            schema_version: 1,
+            event_type: WRITE_EVENT_TYPE.to_owned(),
+            timestamp_epoch_millis: epoch_millis(),
+            command: command.to_owned(),
+            workspace: workspace.to_owned(),
+            kind: kind.to_owned(),
+            path_hash: value_fingerprint(path),
+            content_hash: content_hash(content),
+            action: action.to_owned(),
+        })?;
+    }
+    Ok(())
+}
+
+pub(crate) fn write_file(path: &Path, content: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    }
+    fs::write(path, content).with_context(|| format!("write {}", path.display()))
+}
+
+/// Read body text from `--from-file` or `--stdin` only.
+pub(crate) fn read_body(args: &SectionUpdateArgs) -> Result<Option<String>> {
+    if let Some(path) = &args.from_file {
+        let raw = fs::read_to_string(path)
+            .with_context(|| format!("read body file {}", path.display()))?;
+        return Ok(Some(normalize_replacement(&raw)));
+    }
+    if args.stdin {
+        let mut raw = String::new();
+        std::io::stdin()
+            .read_to_string(&mut raw)
+            .context("read body from stdin")?;
+        return Ok(Some(normalize_replacement(&raw)));
+    }
+    Ok(None)
+}
+
+fn validate_date(label: &str, value: &str) -> Result<()> {
+    if !is_valid_stamp(value) || value.contains(' ') {
+        bail!("{label} must be `YYYY-MM-DD`, got `{value}`");
+    }
+    Ok(())
+}
+
+/// Reject a new file whose path already exists.
+fn ensure_new_file(path: &Path, what: &str) -> Result<()> {
+    if path.exists() {
+        bail!("{what} already exists: {}", path.display());
+    }
+    Ok(())
+}
+
+fn read_existing(path: &Path, what: &str) -> Result<String> {
+    fs::read_to_string(path)
+        .with_context(|| format!("{what} does not exist or is unreadable: {}", path.display()))
+}
+
+fn relative_display(workspace_root: &Path, path: &Path) -> Result<String> {
+    Ok(relative_path(workspace_root, path)?)
+}
+
+/// Validate name + dates and resolve a file locating helper for one workspace.
+fn workspace_root<'a>(
+    root: &Path,
+    config: &'a Config,
+    name: &str,
+) -> Result<(PathBuf, &'a crate::config::WorkspaceConfig)> {
+    let ws = require_workspace(config, name)?;
+    Ok((root.join(&ws.path), ws))
+}
+
+/// Replace the body of a freshly rendered section while building a create payload.
+fn set_initial_section(content: &str, title: &str, body: &str) -> Result<String> {
+    replace_section_body(content, title, &normalize_replacement(body), None)
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) fn create_command(
+    root: &Path,
+    config: &Config,
+    args: CreateArgs,
+    event_log: Option<&EventLog>,
+) -> Result<()> {
+    let started = Instant::now();
+    let (kind_name, workspace, relative, path, content, notes): (
+        String,
+        String,
+        String,
+        PathBuf,
+        String,
+        Vec<String>,
+    ) = match args.command {
+        CreateCommand::Memory {
+            workspace,
+            topic,
+            kind,
+            title,
+            scope,
+            verified_at,
+            sources,
+            review_source,
+            canonical,
+        } => {
+            validate_name("--topic", &topic)?;
+            if review_source.trim().is_empty() {
+                bail!(
+                    "--review-source is required: confirm a review candidate (or equivalent human confirmation) before creating memory"
+                );
+            }
+            if let Some(verified_at) = &verified_at {
+                validate_date("--verified-at", verified_at)?;
+            }
+            let kind = match kind {
+                MemoryKindArg::StableFact => KnowledgeKind::MemoryStableFact,
+                MemoryKindArg::Runbook => KnowledgeKind::MemoryRunbook,
+            };
+            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
+            let path = memory_path(&workspace_root, &topic);
+            let relative = relative_display(&workspace_root, &path)?;
+            ensure_new_file(&path, "memory file")?;
+            let header = render_header(
+                &HeaderInput {
+                    title: title.unwrap_or_else(|| topic.clone()),
+                    scope,
+                    verified_at: Some(verified_at.unwrap_or_else(today)),
+                    sources,
+                    canonical,
+                    extra: Vec::new(),
+                },
+                Some(&relative),
+            );
+            let content = render_skeleton(kind, &header);
+            write_file(&path, &content)?;
+            (
+                "memory".to_owned(),
+                workspace,
+                relative,
+                path,
+                content,
+                vec![format!("review source: {}", review_source.trim())],
+            )
+        }
+        CreateCommand::Task {
+            workspace,
+            task,
+            title,
+            scope,
+            verified_at,
+            sources,
+            goal,
+            risk,
+            with_batch,
+        } => {
+            validate_name("--task", &task)?;
+            if let Some(verified_at) = &verified_at {
+                validate_date("--verified-at", verified_at)?;
+            }
+            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
+            let path = task_path(&workspace_root, &task);
+            let relative = relative_display(&workspace_root, &path)?;
+            ensure_new_file(&path, "task file")?;
+            let extra = risk.map_or_else(Vec::new, |risk| {
+                vec![("风险边界".to_owned(), format!("{risk:?}").to_lowercase())]
+            });
+            let header = render_header(
+                &HeaderInput {
+                    title: title.unwrap_or_else(|| task.clone()),
+                    scope,
+                    verified_at: Some(verified_at.unwrap_or_else(today)),
+                    sources,
+                    canonical: None,
+                    extra,
+                },
+                Some(&relative),
+            );
+            let mut content = render_skeleton(KnowledgeKind::Task, &header);
+            if let Some(goal) = goal.filter(|goal| !goal.trim().is_empty()) {
+                content = set_initial_section(&content, "目标", &goal)?;
+            }
+            write_file(&path, &content)?;
+            fs::create_dir_all(task_scripts_dir(&workspace_root, &task))
+                .with_context(|| format!("create scripts directory for task `{task}`"))?;
+            let mut notes = vec![format!("created scripts/{task}/")];
+            if with_batch {
+                let batch = batch_path(&workspace_root, &task);
+                if !batch.exists() {
+                    write_file(
+                        &batch,
+                        &crate::commands::batch::initial_batch_document(&task),
+                    )?;
+                    notes.push(format!("created tasks/{task}/batch.md with 批次 1"));
+                }
+            }
+            ("task".to_owned(), workspace, relative, path, content, notes)
+        }
+        CreateCommand::Plan {
+            workspace,
+            scenario,
+            title,
+            scope,
+            verified_at,
+            sources,
+            goal,
+        } => {
+            validate_name("--scenario", &scenario)?;
+            if let Some(verified_at) = &verified_at {
+                validate_date("--verified-at", verified_at)?;
+            }
+            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
+            let path = plan_path(&workspace_root, &scenario);
+            let relative = relative_display(&workspace_root, &path)?;
+            ensure_new_file(&path, "plan file")?;
+            let header = render_header(
+                &HeaderInput {
+                    title: title.unwrap_or_else(|| scenario.clone()),
+                    scope,
+                    verified_at: Some(verified_at.unwrap_or_else(today)),
+                    sources,
+                    canonical: None,
+                    extra: Vec::new(),
+                },
+                Some(&relative),
+            );
+            let mut content = render_skeleton(KnowledgeKind::Plan, &header);
+            if let Some(goal) = goal.filter(|goal| !goal.trim().is_empty()) {
+                content = set_initial_section(&content, "目标", &goal)?;
+            }
+            write_file(&path, &content)?;
+            (
+                "plan".to_owned(),
+                workspace,
+                relative,
+                path,
+                content,
+                vec![
+                    "## 依赖 只允许 L1 与 Ref；plan 不引用 task".to_owned(),
+                    "高风险计划须填写 回滚/止损 与 风险与授权边界".to_owned(),
+                ],
+            )
+        }
+        CreateCommand::Ref {
+            workspace,
+            name,
+            title,
+            location,
+            verified_at,
+            check_items,
+            owner,
+            canonical,
+        } => {
+            validate_name("--ref", &name)?;
+            if title.trim().is_empty() {
+                bail!("--title must not be empty");
+            }
+            if location.trim().is_empty() {
+                bail!("--location must not be empty");
+            }
+            if let Some(verified_at) = &verified_at {
+                validate_date("--verified-at", verified_at)?;
+            }
+            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
+            let path = reference_path(&workspace_root, &name);
+            let relative = relative_display(&workspace_root, &path)?;
+            ensure_new_file(&path, "reference file")?;
+            let header = render_header(
+                &HeaderInput {
+                    title,
+                    scope: None,
+                    verified_at: Some(verified_at.unwrap_or_else(today)),
+                    sources: Vec::new(),
+                    canonical,
+                    extra: Vec::new(),
+                },
+                Some(&relative),
+            );
+            let mut content = render_skeleton(KnowledgeKind::Reference, &header);
+            content =
+                set_initial_section(&content, "定位", &format!("- 地址：{}", location.trim()))?;
+            if !check_items.is_empty() {
+                let body = check_items
+                    .iter()
+                    .map(|item| format!("- {}", item.trim()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                content = set_initial_section(&content, "核验项", &body)?;
+            }
+            if let Some(owner) = owner.filter(|owner| !owner.trim().is_empty()) {
+                content = set_initial_section(
+                    &content,
+                    "入口与负责人",
+                    &format!("- 负责人：{}", owner.trim()),
+                )?;
+            }
+            write_file(&path, &content)?;
+            (
+                "ref".to_owned(),
+                workspace,
+                relative,
+                path,
+                content,
+                vec!["Ref 只登记核验入口与时间，不缓存原文".to_owned()],
+            )
+        }
+    };
+    let _ = path;
+    let outcome = rebuild_index(root, config, false)?;
+    let manifest = read_manifest(&root.join(&config.manifest_path))?;
+    emit_write_event(
+        event_log, "create", &workspace, &kind_name, &relative, &content, "create",
+    )?;
+    emit_command_invocation(
+        event_log,
+        "create",
+        started,
+        &manifest,
+        Some(workspace.clone()),
+        Some(1),
+    )?;
+    print_output(&WriteOutput {
+        action: "created".to_owned(),
+        kind: kind_name,
+        workspace,
+        path: relative,
+        sections: Vec::new(),
+        content_hash: Some(content_hash(&content)),
+        index_status: Some(outcome.status.to_owned()),
+        notes,
+    })
+}
+
+/// Replace (or insert) a `- <label>：value` list line in a section body while
+/// keeping all other lines of the section.
+fn set_list_field(content: &str, section: &str, label: &str, value: &str) -> Result<String> {
+    let located = find_fixed_section(content, section)
+        .with_context(|| format!("section `{section}` is missing or duplicated"))?;
+    let prefix = format!("- {label}：");
+    let mut body = crate::section::section_body_without_heading(content, &located.section);
+    let new_line = format!("- {label}：{value}");
+    if let Some(existing) = body
+        .iter_mut()
+        .find(|line| line.trim_start().starts_with(&prefix))
+    {
+        *existing = new_line;
+    } else {
+        body.push(new_line);
+    }
+    let replacement = body.join("\n");
+    replace_section_body(content, section, &replacement, None)
+}
+
+/// Result of applying one update's arguments to a document in memory.
+struct UpdateOutcome {
+    content: String,
+    sections: Vec<String>,
+    notes: Vec<String>,
+}
+
+type HeaderUpdates = (Option<String>, Vec<(String, String)>);
+
+fn header_updates(
+    title: Option<String>,
+    scope: Option<String>,
+    verified_at: Option<String>,
+    sources: &[String],
+    canonical: Option<String>,
+) -> Result<HeaderUpdates> {
+    let mut updates: Vec<(String, String)> = Vec::new();
+    if let Some(scope) = scope {
+        updates.push(("适用范围".to_owned(), scope));
+    }
+    if let Some(verified_at) = verified_at {
+        validate_date("--verified-at", &verified_at)?;
+        updates.push(("最近核验时间".to_owned(), verified_at));
+    }
+    if !sources.is_empty() {
+        updates.push(("权威来源".to_owned(), sources.join(", ")));
+    }
+    if let Some(canonical) = canonical {
+        updates.push(("canonical".to_owned(), canonical));
+    }
+    if let Some(title) = title {
+        if title.trim().is_empty() {
+            bail!("--title must not be empty");
+        }
+        return Ok((Some(title), updates));
+    }
+    Ok((None, updates))
+}
+
+fn set_title(content: &str, title: &str) -> Result<String> {
+    let mut lines = content.lines().map(str::to_owned).collect::<Vec<_>>();
+    let Some(first) = lines.first_mut() else {
+        bail!("document is empty");
+    };
+    if !first.starts_with("# ") {
+        bail!("document has no leading level-one title heading");
+    }
+    *first = format!("# {}", title.trim());
+    let mut out = lines.join("\n");
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+fn apply_section_update(
+    kind: KnowledgeKind,
+    content: &mut String,
+    args: &SectionUpdateArgs,
+) -> Result<Option<String>> {
+    let Some(section) = args.section.as_deref() else {
+        if args.replace
+            || args.append
+            || args.create_section
+            || args.from_file.is_some()
+            || args.stdin
+        {
+            bail!("--replace/--append/--create-section/--from-file/--stdin require --section");
+        }
+        return Ok(None);
+    };
+    let section = section.trim();
+    validate_section_name(kind, section, args.create_section)?;
+    let body = read_body(args)?;
+    let updated = match (args.replace, args.append, args.create_section) {
+        (true, _, _) => {
+            let body = body.context("--replace requires --from-file <path> or --stdin")?;
+            replace_section_body(content, section, &body, args.expected_hash.as_deref())?
+        }
+        (_, true, _) => {
+            let body = body.context("--append requires --from-file <path> or --stdin")?;
+            if let Some(expected) = args.expected_hash.as_deref() {
+                let located = find_fixed_section(content, section)
+                    .with_context(|| format!("section `{section}` is missing or duplicated"))?;
+                verify_expected_hash(content, &located, Some(expected))?;
+            }
+            append_to_section_body(kind, content, section, &body)?
+        }
+        (_, _, true) => {
+            let body = body.context("--create-section requires --from-file <path> or --stdin")?;
+            add_new_section(content, section, &body)?
+        }
+        _ => bail!("--section requires one of --replace, --append or --create-section"),
+    };
+    verify_only_section_changed(content, &updated, section)?;
+    *content = updated;
+    Ok(Some(section.to_owned()))
+}
+
+/// Append body text to an append-only section; every non-empty supplied line
+/// becomes a list item when it is not already one.
+fn append_to_section_body(
+    kind: KnowledgeKind,
+    content: &str,
+    section: &str,
+    body: &str,
+) -> Result<String> {
+    let mut updated = content.to_owned();
+    let entries = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>();
+    if entries.is_empty() {
+        bail!("--append body is empty");
+    }
+    for entry in entries {
+        let line = if entry.starts_with("- ") || entry.starts_with("* ") {
+            entry.to_owned()
+        } else {
+            format!("- {entry}")
+        };
+        updated = append_to_section(kind, &updated, section, &line)?;
+    }
+    Ok(updated)
+}
+
+/// Append list items to a regular (non-append-only) section, skipping items
+/// that are already present. The rest of the document is untouched.
+fn append_list_items(content: &str, section: &str, items: &[String]) -> Result<String> {
+    let located = find_fixed_section(content, section)
+        .with_context(|| format!("section `{section}` is missing or duplicated"))?;
+    let mut body = crate::section::section_body_without_heading(content, &located.section);
+    let mut changed = false;
+    for item in items {
+        let item = item.trim();
+        if item.is_empty() {
+            bail!("--check-item must not be empty");
+        }
+        let line = if item.starts_with("- ") || item.starts_with("* ") {
+            item.to_owned()
+        } else {
+            format!("- {item}")
+        };
+        if body.iter().any(|existing| existing.trim() == line) {
+            continue;
+        }
+        body.push(line);
+        changed = true;
+    }
+    if !changed {
+        return Ok(content.to_owned());
+    }
+    let updated = replace_section_body(content, section, &body.join("\n"), None)?;
+    verify_only_section_changed(content, &updated, section)?;
+    Ok(updated)
+}
+
+/// Re-parse the result and confirm the edited section is the only section
+/// whose body changed (other sections keep their body hashes). When the
+/// target is a newly created section it did not exist before, so only the
+/// existing sections are compared.
+fn verify_only_section_changed(before: &str, after: &str, section: &str) -> Result<()> {
+    let before_sections = section_hashes(before);
+    let after_sections = section_hashes(after);
+    for (title, hash) in &before_sections {
+        if title == section {
+            continue;
+        }
+        match after_sections.get(title) {
+            Some(other) if other == hash => {}
+            Some(_) => bail!("update would have changed non-target section `{title}`; aborting"),
+            None => bail!("update would have removed non-target section `{title}`; aborting"),
+        }
+    }
+    Ok(())
+}
+
+fn section_hashes(content: &str) -> std::collections::BTreeMap<String, String> {
+    let lines = content.lines().collect::<Vec<_>>();
+    policy_kernel::heading::markdown_sections(&lines)
+        .into_iter()
+        .filter(|section| section.level == 2)
+        .map(|section| {
+            let start = section.line.saturating_sub(1).min(lines.len());
+            let end = section.line_end.min(lines.len());
+            let body = lines[start..end].join("\n").trim_end().to_owned();
+            (section.title, content_hash(&body))
+        })
+        .collect()
+}
+
+/// Apply `--add-dep`/`--remove-dep` to the `## 依赖` section.
+fn apply_dependency_update(
+    kind: KnowledgeKind,
+    content: &mut String,
+    args: &crate::cli::DependencyUpdateArgs,
+    workspace_root: &Path,
+    notes: &mut Vec<String>,
+) -> Result<Option<String>> {
+    if args.add_dep.is_empty() && args.remove_dep.is_empty() {
+        if !args.purpose.is_empty() || args.pin {
+            bail!("--purpose/--pin require --add-dep");
+        }
+        return Ok(None);
+    }
+    if args.purpose.len() > 1 && args.purpose.len() != args.add_dep.len() {
+        bail!(
+            "{} --purpose values given for {} --add-dep targets; pass one purpose per dependency or a single shared value",
+            args.purpose.len(),
+            args.add_dep.len()
+        );
+    }
+    let mut changed = false;
+    for raw in &args.remove_dep {
+        let (updated, removed) = remove_dependency(content, raw)?;
+        if removed {
+            changed = true;
+            *content = updated;
+        }
+    }
+    for (index, raw) in args.add_dep.iter().enumerate() {
+        let expected = if args.pin {
+            Some(pin_hash(workspace_root, raw)?)
+        } else {
+            None
+        };
+        let purpose = match args.purpose.as_slice() {
+            [] => None,
+            [single] => Some(single.as_str()),
+            many => many.get(index).map(String::as_str),
+        };
+        let (updated, inserted) = add_dependency(kind, content, raw, purpose, expected.as_deref())?;
+        if inserted {
+            changed = true;
+            *content = updated;
+        }
+    }
+    if changed {
+        // Re-parse: the dependency section itself is edited by design; every
+        // other section must remain untouched.
+        let lines = content.lines().collect::<Vec<_>>();
+        if !policy_kernel::heading::markdown_sections(&lines)
+            .iter()
+            .any(|section| {
+                section.level == 2 && section.title == policy_kernel::constants::DEPENDENCY_SECTION
+            })
+        {
+            bail!("dependency update did not produce a `## 依赖` section");
+        }
+        notes.push(
+            "dependency declarations changed; run plan check / audit --fingerprints".to_owned(),
+        );
+    }
+    Ok(changed.then(|| "依赖".to_owned()))
+}
+
+/// Compute the current `@sha256:<hex>` of a dependency target's section body.
+fn pin_hash(workspace_root: &Path, raw: &str) -> Result<String> {
+    let target = raw.trim();
+    let target = target.split_once(':').map_or(target, |(_, rest)| rest);
+    let target = target.split_once('@').map_or(target, |(head, _)| head);
+    let resolved = resolve_target(workspace_root, target.trim());
+    if !resolved.exists || (resolved.heading_requested && !resolved.heading_found) {
+        bail!("cannot pin dependency `{raw}`: target does not resolve");
+    }
+    let body = resolved
+        .body
+        .context("cannot pin dependency: target has no body")?;
+    Ok(content_hash(&body))
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) fn update_command(
+    root: &Path,
+    config: &Config,
+    args: UpdateArgs,
+    event_log: Option<&EventLog>,
+) -> Result<()> {
+    let started = Instant::now();
+    let (kind_name, workspace, relative, path, outcome) = match args.command {
+        UpdateCommand::Memory {
+            workspace,
+            topic,
+            section,
+            title,
+            scope,
+            verified_at,
+            sources,
+            canonical,
+        } => {
+            validate_name("--topic", &topic)?;
+            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
+            let path = memory_path(&workspace_root, &topic);
+            let relative = relative_display(&workspace_root, &path)?;
+            let original = read_existing(&path, "memory file")?;
+            let kind = memory_kind_of(&original);
+            let mut content = original;
+            let mut sections = Vec::new();
+            let (title, header) = header_updates(title, scope, verified_at, &sources, canonical)?;
+            if let Some(title) = title {
+                content = set_title(&content, &title)?;
+                sections.push("title".to_owned());
+            }
+            if !header.is_empty() {
+                content = crate::template::set_header_metadata(&content, &header);
+                sections.push("header".to_owned());
+            }
+            if let Some(label) = apply_section_update(kind, &mut content, &section)? {
+                sections.push(label);
+            }
+            let outcome = UpdateOutcome {
+                content,
+                sections,
+                notes: Vec::new(),
+            };
+            ("memory".to_owned(), workspace, relative, path, outcome)
+        }
+        UpdateCommand::Task {
+            workspace,
+            task,
+            section,
+            dep,
+            append_knowledge,
+            title,
+            scope,
+            verified_at,
+            sources,
+            canonical,
+        } => {
+            validate_name("--task", &task)?;
+            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
+            let path = task_path(&workspace_root, &task);
+            let relative = relative_display(&workspace_root, &path)?;
+            let original = read_existing(&path, "task file")?;
+            let mut content = original;
+            let mut sections = Vec::new();
+            let mut notes = Vec::new();
+            let (title, header) = header_updates(title, scope, verified_at, &sources, canonical)?;
+            if let Some(title) = title {
+                content = set_title(&content, &title)?;
+                sections.push("title".to_owned());
+            }
+            if !header.is_empty() {
+                content = crate::template::set_header_metadata(&content, &header);
+                sections.push("header".to_owned());
+            }
+            if let Some(label) = apply_section_update(KnowledgeKind::Task, &mut content, &section)?
+            {
+                sections.push(label);
+            }
+            if let Some(label) = apply_dependency_update(
+                KnowledgeKind::Task,
+                &mut content,
+                &dep,
+                &workspace_root,
+                &mut notes,
+            )? {
+                sections.push(label);
+            }
+            if !append_knowledge.is_empty() {
+                let body = append_knowledge
+                    .iter()
+                    .map(|line| line.trim().to_owned())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                content = append_to_section_body(
+                    KnowledgeKind::Task,
+                    &content,
+                    policy_kernel::constants::LOADED_KNOWLEDGE_SECTION,
+                    &body,
+                )?;
+                sections.push(policy_kernel::constants::LOADED_KNOWLEDGE_SECTION.to_owned());
+            }
+            (
+                "task".to_owned(),
+                workspace,
+                relative,
+                path,
+                UpdateOutcome {
+                    content,
+                    sections,
+                    notes,
+                },
+            )
+        }
+        UpdateCommand::Plan {
+            workspace,
+            scenario,
+            section,
+            dep,
+            title,
+            scope,
+            verified_at,
+            sources,
+            canonical,
+        } => {
+            validate_name("--scenario", &scenario)?;
+            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
+            let path = plan_path(&workspace_root, &scenario);
+            let relative = relative_display(&workspace_root, &path)?;
+            let original = read_existing(&path, "plan file")?;
+            let mut content = original;
+            let mut sections = Vec::new();
+            let mut notes = Vec::new();
+            let (title, header) = header_updates(title, scope, verified_at, &sources, canonical)?;
+            if let Some(title) = title {
+                content = set_title(&content, &title)?;
+                sections.push("title".to_owned());
+            }
+            if !header.is_empty() {
+                content = crate::template::set_header_metadata(&content, &header);
+                sections.push("header".to_owned());
+            }
+            if let Some(label) = apply_section_update(KnowledgeKind::Plan, &mut content, &section)?
+            {
+                sections.push(label);
+            }
+            if let Some(label) = apply_dependency_update(
+                KnowledgeKind::Plan,
+                &mut content,
+                &dep,
+                &workspace_root,
+                &mut notes,
+            )? {
+                sections.push(label);
+                let check = check_plan_dependencies(root, config, &workspace, &scenario, &content)?;
+                notes.push(format!("plan check: {}", check.status));
+            }
+            (
+                "plan".to_owned(),
+                workspace,
+                relative,
+                path,
+                UpdateOutcome {
+                    content,
+                    sections,
+                    notes,
+                },
+            )
+        }
+        UpdateCommand::Ref {
+            workspace,
+            name,
+            section,
+            location,
+            check_items,
+            title,
+            scope,
+            verified_at,
+            sources,
+            canonical,
+        } => {
+            validate_name("--ref", &name)?;
+            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
+            let path = reference_path(&workspace_root, &name);
+            let relative = relative_display(&workspace_root, &path)?;
+            let original = read_existing(&path, "reference file")?;
+            let mut content = original;
+            let mut sections = Vec::new();
+            let (title, header) = header_updates(title, scope, verified_at, &sources, canonical)?;
+            if let Some(title) = title {
+                content = set_title(&content, &title)?;
+                sections.push("title".to_owned());
+            }
+            if !header.is_empty() {
+                content = crate::template::set_header_metadata(&content, &header);
+                sections.push("header".to_owned());
+            }
+            if let Some(label) =
+                apply_section_update(KnowledgeKind::Reference, &mut content, &section)?
+            {
+                sections.push(label);
+            }
+            if let Some(location) = location {
+                content = set_list_field(&content, "定位", "地址", location.trim())?;
+                sections.push("定位".to_owned());
+            }
+            if !check_items.is_empty() {
+                content = append_list_items(&content, "核验项", &check_items)?;
+                sections.push("核验项".to_owned());
+            }
+            let outcome = UpdateOutcome {
+                content,
+                sections,
+                notes: Vec::new(),
+            };
+            ("ref".to_owned(), workspace, relative, path, outcome)
+        }
+    };
+    if outcome.sections.is_empty() {
+        bail!("update did nothing: pass --section, --add-dep/--remove-dep, or metadata flags");
+    }
+    if outcome.content != fs::read_to_string(&path).unwrap_or_default() {
+        write_file(&path, &outcome.content)?;
+    }
+    let index_outcome = rebuild_index(root, config, false)?;
+    let manifest = read_manifest(&root.join(&config.manifest_path))?;
+    emit_write_event(
+        event_log,
+        "update",
+        &workspace,
+        &kind_name,
+        &relative,
+        &outcome.content,
+        &format!("update:{}", outcome.sections.join(",")),
+    )?;
+    emit_command_invocation(
+        event_log,
+        "update",
+        started,
+        &manifest,
+        Some(workspace.clone()),
+        Some(outcome.sections.len()),
+    )?;
+    print_output(&WriteOutput {
+        action: "updated".to_owned(),
+        kind: kind_name,
+        workspace,
+        path: relative,
+        sections: outcome.sections,
+        content_hash: Some(content_hash(&outcome.content)),
+        index_status: Some(index_outcome.status.to_owned()),
+        notes: outcome.notes,
+    })
+}
+
+/// A document that references a knowledge target (for delete impact).
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct DependentRef {
+    workspace: String,
+    declared_by: String,
+    target: String,
+    level: String,
+    line: usize,
+    /// `@sha256` fingerprint when the declaration pins one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_sha256: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct DeleteOutput {
+    action: String,
+    kind: String,
+    workspace: String,
+    path: String,
+    dry_run: bool,
+    /// Files or sections removed (or planned, with `--dry-run`).
+    targets: Vec<String>,
+    dependents: Vec<DependentRef>,
+    pinned_dependents: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    index_status: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    notes: Vec<String>,
+}
+
+/// Scan all indexed workspace documents for dependency declarations that point
+/// at `target_paths` (relative workspace paths).
+fn find_dependents(
+    root: &Path,
+    config: &Config,
+    target_paths: &[String],
+) -> Result<Vec<DependentRef>> {
+    let sources = crate::source::collect_sources(root, config)?;
+    let mut dependents = Vec::new();
+    for source in sources {
+        let Ok(workspace) = crate::config::workspace_for_path(root, config, &source) else {
+            continue;
+        };
+        let workspace_root = root.join(&workspace.path);
+        let Ok(relative) = relative_path(&workspace_root, &source) else {
+            continue;
+        };
+        let Ok(content) = fs::read_to_string(&source) else {
+            continue;
+        };
+        for declaration in parse_declaration_lines(&content) {
+            let declaration_path = declaration
+                .decl
+                .target
+                .split_once('#')
+                .map_or(declaration.decl.target.as_str(), |(path, _)| path);
+            if target_paths.iter().any(|target| target == declaration_path) {
+                dependents.push(DependentRef {
+                    workspace: workspace.name.clone(),
+                    declared_by: relative.clone(),
+                    target: declaration.decl.target.clone(),
+                    level: declaration.decl.level.clone(),
+                    line: declaration.line,
+                    expected_sha256: declaration.decl.expected_sha256.clone(),
+                });
+            }
+        }
+    }
+    Ok(dependents)
+}
+
+/// Refuse a destructive action when pinned dependents exist and `--force` was
+/// not given. Returns the number of pinned dependents.
+fn enforce_pinned(dependents: &[DependentRef], force: bool) -> Result<usize> {
+    let pinned = dependents
+        .iter()
+        .filter(|dependent| dependent.expected_sha256.is_some())
+        .count();
+    if pinned > 0 && !force {
+        bail!(
+            "{pinned} dependency declaration(s) pin this target with @sha256; pass --force to delete anyway"
+        );
+    }
+    Ok(pinned)
+}
+
+/// Remove one level-two section from a document and write it back.
+fn delete_section_from_file(
+    path: &Path,
+    content: &str,
+    section: &str,
+    kind: KnowledgeKind,
+) -> Result<String> {
+    validate_section_name(kind, section, false)?;
+    if crate::template::is_append_only(section) {
+        bail!("section `{section}` is append-only and cannot be deleted");
+    }
+    let updated = delete_section(content, section)?;
+    verify_only_section_changed(content, &updated, section)?;
+    write_file(path, &updated)?;
+    Ok(updated)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn print_delete(
+    kind: &str,
+    workspace: &str,
+    relative: &str,
+    dry_run: bool,
+    targets: Vec<String>,
+    dependents: Vec<DependentRef>,
+    index_status: Option<String>,
+    mut notes: Vec<String>,
+) -> Result<()> {
+    let pinned = dependents
+        .iter()
+        .filter(|dependent| dependent.expected_sha256.is_some())
+        .count();
+    if !dependents.is_empty() {
+        notes.push(format!(
+            "{} dependent declaration(s) will become BROKEN; dependents are not edited automatically",
+            dependents.len()
+        ));
+    }
+    if pinned > 0 {
+        notes.push(format!(
+            "{pinned} dependent(s) pin this target with @sha256; --force is required"
+        ));
+    }
+    print_output(&DeleteOutput {
+        action: if dry_run { "would_delete" } else { "deleted" }.to_owned(),
+        kind: kind.to_owned(),
+        workspace: workspace.to_owned(),
+        path: relative.to_owned(),
+        dry_run,
+        targets,
+        dependents,
+        pinned_dependents: pinned,
+        index_status,
+        notes,
+    })
+}
+
+/// Rebuild the index, emit the content-free event, and report the deletion.
+#[allow(clippy::too_many_arguments)]
+fn finish_delete(
+    root: &Path,
+    config: &Config,
+    event_log: Option<&EventLog>,
+    started: Instant,
+    kind: &str,
+    workspace: &str,
+    relative: &str,
+    targets: Vec<String>,
+    dependents: Vec<DependentRef>,
+    pinned: usize,
+    mut notes: Vec<String>,
+) -> Result<()> {
+    let index_outcome = rebuild_index(root, config, false)?;
+    let manifest = read_manifest(&root.join(&config.manifest_path))?;
+    emit_write_event(event_log, "delete", workspace, kind, relative, "", "delete")?;
+    emit_command_invocation(
+        event_log,
+        "delete",
+        started,
+        &manifest,
+        Some(workspace.to_owned()),
+        Some(targets.len()),
+    )?;
+    if !dependents.is_empty() {
+        notes.push(format!(
+            "{} dependent declaration(s) are now BROKEN; run plan check / audit --fingerprints and update dependents manually",
+            dependents.len()
+        ));
+    }
+    print_output(&DeleteOutput {
+        action: "deleted".to_owned(),
+        kind: kind.to_owned(),
+        workspace: workspace.to_owned(),
+        path: relative.to_owned(),
+        dry_run: false,
+        targets,
+        dependents,
+        pinned_dependents: pinned,
+        index_status: Some(index_outcome.status.to_owned()),
+        notes,
+    })
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) fn delete_command(
+    root: &Path,
+    config: &Config,
+    args: DeleteArgs,
+    event_log: Option<&EventLog>,
+) -> Result<()> {
+    let started = Instant::now();
+    match args.command {
+        DeleteCommand::Memory {
+            workspace,
+            topic,
+            section,
+            dry_run,
+            yes,
+            force,
+        } => {
+            validate_name("--topic", &topic)?;
+            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
+            let path = memory_path(&workspace_root, &topic);
+            let relative = relative_display(&workspace_root, &path)?;
+            let content = read_existing(&path, "memory file")?;
+            let kind = memory_kind_of(&content);
+            let mut dependents = find_dependents(root, config, std::slice::from_ref(&relative))?;
+            if let Some(section) = section.as_deref() {
+                validate_section_name(kind, section, false)?;
+                if crate::template::is_append_only(section) {
+                    bail!("section `{section}` is append-only and cannot be deleted");
+                }
+                let exact = format!("{relative}#{section}");
+                dependents.retain(|dependent| {
+                    dependent.target == exact
+                        || (!dependent.target.contains('#') && dependent.target == relative)
+                });
+            }
+            let targets = vec![section.as_deref().map_or_else(
+                || relative.clone(),
+                |section| format!("{relative}#{section}"),
+            )];
+            if dry_run {
+                return print_delete(
+                    "memory",
+                    &workspace,
+                    &relative,
+                    true,
+                    targets,
+                    dependents,
+                    None,
+                    Vec::new(),
+                );
+            }
+            if !yes {
+                bail!("delete requires --yes (use --dry-run to inspect dependents first)");
+            }
+            let pinned = enforce_pinned(&dependents, force)?;
+            if let Some(section) = section.as_deref() {
+                delete_section_from_file(&path, &content, section, kind)?;
+            } else {
+                fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))?;
+            }
+            finish_delete(
+                root,
+                config,
+                event_log,
+                started,
+                "memory",
+                &workspace,
+                &relative,
+                targets,
+                dependents,
+                pinned,
+                Vec::new(),
+            )
+        }
+        DeleteCommand::Task {
+            workspace,
+            task,
+            dry_run,
+            yes,
+            force,
+            with_batch,
+            with_scripts,
+        } => {
+            validate_name("--task", &task)?;
+            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
+            let path = task_path(&workspace_root, &task);
+            let relative = relative_display(&workspace_root, &path)?;
+            let batch = batch_path(&workspace_root, &task);
+            let scripts = task_scripts_dir(&workspace_root, &task);
+            let has_task_file = path.is_file();
+            let has_batch = with_batch && batch.is_file();
+            let has_scripts = with_scripts && scripts.is_dir();
+            if !has_task_file && !has_batch && !has_scripts {
+                read_existing(&path, "task file")?;
+            }
+            let mut target_paths = Vec::new();
+            if has_task_file {
+                target_paths.push(relative.clone());
+            }
+            if has_batch {
+                target_paths.push(relative_display(&workspace_root, &batch)?);
+            }
+            if has_scripts {
+                target_paths.push(relative_display(&workspace_root, &scripts)?);
+            }
+            let dependents = if has_task_file {
+                find_dependents(root, config, std::slice::from_ref(&relative))?
+            } else {
+                Vec::new()
+            };
+            if dry_run {
+                return print_delete(
+                    "task",
+                    &workspace,
+                    &relative,
+                    true,
+                    target_paths,
+                    dependents,
+                    None,
+                    Vec::new(),
+                );
+            }
+            if !yes {
+                bail!("delete requires --yes (use --dry-run to inspect dependents first)");
+            }
+            let pinned = enforce_pinned(&dependents, force)?;
+            let mut targets = Vec::new();
+            if has_task_file {
+                fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))?;
+                targets.push(relative.clone());
+            }
+            if has_batch {
+                fs::remove_file(&batch).with_context(|| format!("remove {}", batch.display()))?;
+                targets.push(relative_display(&workspace_root, &batch)?);
+            }
+            if has_scripts {
+                fs::remove_dir_all(&scripts)
+                    .with_context(|| format!("remove {}", scripts.display()))?;
+                targets.push(relative_display(&workspace_root, &scripts)?);
+            }
+            if let Some(dir) = path.parent() {
+                let _ = fs::remove_dir(dir);
+            }
+            finish_delete(
+                root,
+                config,
+                event_log,
+                started,
+                "task",
+                &workspace,
+                &relative,
+                targets,
+                dependents,
+                pinned,
+                Vec::new(),
+            )
+        }
+        DeleteCommand::Plan {
+            workspace,
+            scenario,
+            dry_run,
+            yes,
+            force,
+        } => {
+            validate_name("--scenario", &scenario)?;
+            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
+            let path = plan_path(&workspace_root, &scenario);
+            let relative = relative_display(&workspace_root, &path)?;
+            read_existing(&path, "plan file")?;
+            let dependents = find_dependents(root, config, std::slice::from_ref(&relative))?;
+            if dry_run {
+                let has_state =
+                    crate::commands::plan::load_plan_state(root, &workspace, &scenario).is_some();
+                let notes = vec![if has_state {
+                    "plan-state snapshot will be removed".to_owned()
+                } else {
+                    "no plan-state snapshot".to_owned()
+                }];
+                return print_delete(
+                    "plan",
+                    &workspace,
+                    &relative,
+                    true,
+                    vec![relative.clone()],
+                    dependents,
+                    None,
+                    notes,
+                );
+            }
+            if !yes {
+                bail!("delete requires --yes (use --dry-run to inspect dependents first)");
+            }
+            let pinned = enforce_pinned(&dependents, force)?;
+            fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))?;
+            if let Some(parent) = path.parent() {
+                let _ = fs::remove_dir(parent);
+            }
+            delete_plan_state(root, &workspace, &scenario)?;
+            finish_delete(
+                root,
+                config,
+                event_log,
+                started,
+                "plan",
+                &workspace,
+                &relative,
+                vec![relative.clone()],
+                dependents,
+                pinned,
+                Vec::new(),
+            )
+        }
+        DeleteCommand::Ref {
+            workspace,
+            name,
+            dry_run,
+            yes,
+            force,
+        } => {
+            validate_name("--ref", &name)?;
+            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
+            let path = reference_path(&workspace_root, &name);
+            let relative = relative_display(&workspace_root, &path)?;
+            read_existing(&path, "reference file")?;
+            let dependents = find_dependents(root, config, std::slice::from_ref(&relative))?;
+            if dry_run {
+                return print_delete(
+                    "ref",
+                    &workspace,
+                    &relative,
+                    true,
+                    vec![relative.clone()],
+                    dependents,
+                    None,
+                    Vec::new(),
+                );
+            }
+            if !yes {
+                bail!("delete requires --yes (use --dry-run to inspect dependents first)");
+            }
+            let pinned = enforce_pinned(&dependents, force)?;
+            fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))?;
+            finish_delete(
+                root,
+                config,
+                event_log,
+                started,
+                "ref",
+                &workspace,
+                &relative,
+                vec![relative.clone()],
+                dependents,
+                pinned,
+                Vec::new(),
+            )
+        }
+    }
+}

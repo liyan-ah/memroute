@@ -13,8 +13,10 @@ description: 初始化 Agent workspace，建立知识分层、任务空间和 Me
 
 建立可持续维护的任务空间：知识可以增长，但每次任务只装配经过路由的最小证据上下文。
 
-- `AGENTS.md` **只维护规则，不维护知识导航**；`memory/` 保存已确认、可复用、可追溯的长期知识；`tasks/` 保存任务过程、证据和产物。
+- `AGENTS.md` **只维护规则，不维护知识导航、命令清单和动态信息**（知识路径、主题清单、进度、成员、环境取值等会变化的内容都不得写入）；`memory/` 保存已确认、可复用、可追溯的长期知识；`tasks/` 保存任务说明、知识使用与进度；`plans/` 保存可复用场景计划；`reference/` 保存外部权威的核验入口。
 - 知识导航一律通过 `memroute route` 检索；`route` 返回为空时，用 `memroute list` 列出该 workspace 的所有知识作为兜底，再按需阅读、回填 `feedback`。
+- 知识文件按固定章节模板维护，章节是机器可读的契约（见“知识文件章节模板”）；`memory/`、`tasks/`、`plans/`、`reference/` 中文件的新建、章节正文、依赖声明与删除，一律通过 `memroute create/update/delete/batch` 完成，不得手改章节名或另起别名；`AGENTS.md` 与 `memroute.toml` 由初始化步骤创建，之后只在规则/配置变化时修改。
+- 依赖声明（`## 依赖`）的新增/删除只通过 `memroute update ... --add-dep/--remove-dep`（可带 `--purpose`、`--pin`）完成；依赖状态检查只通过 `plan check`、`audit --fingerprints --refs`、`route` 的 `dependencies` 完成。检查未通过（`CHANGED`/`BROKEN`/`INVALID`）时用 `plan rebind` 或 `update ... --remove-dep/--add-dep` 修复，不得手工改声明行。
 - 每项关键事实只保留一个 canonical 来源；源码、OpenAPI、运行平台、工单和其他外部系统仍是原始权威来源。
 - 临时观察、命令输出、备份、生成物和未确认推断留在任务目录，不能直接提升为长期事实。
 - 不记录密码、Cookie、Token、私钥、个人数据、内部地址或完整敏感请求体。
@@ -28,49 +30,61 @@ description: 初始化 Agent workspace，建立知识分层、任务空间和 Me
 ├── .gitignore
 ├── <workspace>/
 │   ├── AGENTS.md
-│   ├── memory/
-│   ├── tasks/<task-name>/task.md
+│   ├── memory/<topic>.md
+│   ├── tasks/<task-name>/task.md          # 任务说明与知识使用（低频）
+│   ├── tasks/<task-name>/batch.md         # 批次与进度（高频，append/受控更新）
 │   ├── plans/<scenario>/plan.md
-│   ├── reference/
+│   ├── reference/<ref-name>.md            # 每个外部引用一个文件
 │   └── scripts/<task-name>/
 └── .memroute/                  # 索引、manifest、事件日志、词典、plan-state
 ```
 
 `<collection-root>` 是多个可选 workspace 的注册根目录；`.memroute/` 保存 Tantivy 索引、manifest、事件日志、词典与 plan 快照，属于派生物，必须由 `.gitignore` 忽略。
 
-## 五类信息与加载策略
+## 知识类别与加载策略
+
+知识导航本身不落盘：统一由 `memroute route` 检索，为空时用 `memroute list` 兜底；`memory/` 建为 `stable_fact`/`runbook`，`tasks/`、`plans/` 建为 `task_experience`/`plan`，`reference/` 建为 `external_authority`。
 
 | 类型 | 定义 | 默认位置 | 加载策略 |
 |---|---|---|---|
 | 全局规则 | 安全约束、目录规范、代码引用规范、工作边界 | `AGENTS.md` | L0；每次任务加载，保持简短 |
-| 路由知识 | 主题入口、适用条件、跨 workspace 边界 | 不落盘：由 `memroute route` 检索；为空时用 `memroute list` 兜底 | L1/L2；`memory/` 建为 `stable_fact`/`runbook`，`tasks/`、`plans/` 建为 `task_experience`/`plan` |
-| 可复用长期知识 | 已确认的稳定事实、约束、操作手册与决策结论 | `memory/` | L1；索引为 `stable_fact` 或 `runbook` |
-| 任务过程与产物 | 临时观察、任务拆解、证据、备份、脚本和生成物 | `tasks/`、`scripts/` | 当前任务默认加载；历史任务按需检索为 `task_experience` |
-| 权威外部来源（Ref，原 L3） | 源码、OpenAPI、平台页面、运行数据和工单 | 源文档中的 URL、路径或锚点 | Ref；索引为核验入口，不缓存敏感原文 |
+| 可复用长期知识 | 已确认的稳定事实、约束、操作手册与决策结论 | `memory/<topic>.md` | L1；索引为 `stable_fact` 或 `runbook` |
+| 任务说明（L2） | 任务目标、边界、任务拆解、依赖的 memory/plan 章节与 Ref | `tasks/<task-name>/task.md` | L2；索引为 `task_experience`；低频变化 |
+| 场景计划（L2） | 可复用的场景步骤、验收、回滚；声明对 `memory/` 与 Ref 的依赖 | `plans/<scenario>/plan.md` | L2；索引为 `plan`；task 按需引用 plan 的具体章节，plan 不引用 task |
+| 任务批次与进度 | 批次开始/结束时间、步骤推进结果；不记录步骤如何执行 | `tasks/<task-name>/batch.md` | L2；`task_experience`；高频变化，append/受控更新 |
+| 权威外部来源（Ref，原 L3） | 源码、OpenAPI、平台页面、运行数据和工单的核验入口 | `reference/<ref-name>.md`，以及依赖中的 `Ref:` 目标 | Ref；索引为 `external_authority`，只登记入口与核验时间，不缓存敏感原文 |
 
 ## 初始化步骤
 
 1. 确认 collection 根目录、workspace 名称、初始任务、环境、风险边界和允许的跨 workspace 关系；信息缺失时询问用户。
-2. 创建每个 workspace 的 `memory/`、`tasks/`、`scripts/`，以及初始任务的同名 `tasks/<task-name>/`、`scripts/<task-name>/`。
-3. 创建简短的 `AGENTS.md`，其中至少包含以下八个二级标题，表头逐字一致，不得改名或合并：
+2. 创建每个 workspace 的 `memory/`、`tasks/`、`plans/`、`reference/`、`scripts/`，以及初始任务的同名 `tasks/<task-name>/`、`scripts/<task-name>/`。
+3. 创建简短的 `AGENTS.md`，其中至少包含以下九个二级标题，表头逐字一致，不得改名或合并：
 
    | 必需二级标题 | 内容要求 |
    |---|---|
-   | `## 概述` | 本 workspace 的定位与范围 |
-   | `## 对象约束` | 目录、命名、引用与对象边界规则 |
-   | `## 行为指引` | 开工前先定归属、未经真实验收不得声称完成等硬规则 |
-   | `## 五类信息与存放规则` | 全局规则、路由知识、长期知识、任务过程、权威外部来源五类信息的存放位置 |
+   | `## 概述` | 本 workspace 的定位与范围（稳定描述）；不写具体知识主题、文件或进度 |
+   | `## 对象约束` | 目录归属、命名、固定章节（`memory/`、`tasks/`、`plans/`、`reference/` 的通用模板，不点名具体文件）、引用与对象边界规则 |
+   | `## 行为指引` | 开工前先定归属、未经真实验收不得声称完成、知识/依赖/检查一律走 `memroute` 命令（不直接改知识文件）等硬规则 |
+   | `## 知识定位与存放规则` | memory（L1）、task（L2）、plan（L2）、Ref、batch 的定位、存放位置与写入时机；只写定位，不列具体主题 |
+   | `## 知识文件章节模板` | 各类文件的固定章节名、允许的写入操作（替换/追加/受控枚举）、依赖声明 `## 依赖` 的写法 |
    | `## 知识分层与渐进式加载` | L0/L1/L2/Ref 分层、加载策略；跨 workspace 边界可作为其下三级标题 |
-   | `## MemRoute 检索与维护` | 命令模板、feedback 五档判定表、指标口径、`route` 为空时 `list` 兜底的检索流程（见“任务开始流程”） |
+   | `## 知识维护与写入边界` | **所有受管知识文件（`memory/`、`tasks/`、`plans/`、`reference/`）的内容、依赖与删除一律经 `memroute create/update/delete/batch` 写入，禁止用编辑器/脚本直接改**；依赖只经 `update --add-dep/--remove-dep`、检查只经 `plan check`/`audit`/`route`；review 只出候选、需人工确认；删除的依赖检查与 `--yes`/`--force`/`--dry-run`；依赖变化后 `plan check`/`audit --fingerprints`/`index` |
    | `## 小规模治理边界` | 何时评估语义召回或混合检索升级 |
    | `## 工作范围` | 本 workspace 负责与不负责的对象 |
 
-   “简短”只约束规则正文；`## MemRoute 检索与维护` 属操作约定，允许带表格与命令块，不得因精简而省略。涉及代码级约定时另加 `## 代码引用规范`。
+   **workspace 的 `AGENTS.md` 只维护知识库的规则、边界与检索方法，保持简短；不承载任何路由、清单或摘要信息。** 具体禁止写入的内容：
 
-   **AGENTS.md 只维护规则，不维护知识导航**：不得在 `AGENTS.md` 中写入“知识导航表”、主题 → 知识文件 → Ref 边界之类的大段导航文本，也不得使用 `## 知识导航`、`## 知识导航补充`、`## 导航` 等标题承载路由表。知识导航一律通过 `memroute route` 检索（`memory/` 的 `stable_fact`/`runbook` 与 `tasks/`、`plans/` 的 `task_experience`/`plan` 都是召回候选）；`route` 返回为空时，用 `memroute list --workspace <workspace>` 列出该 workspace 的全部知识再按需阅读。`AGENTS.md` 只写“何时、如何检索”，不写“知识在哪”。
+   - 路由/导航：知识导航表、`主题 → 知识文件 → Ref 边界` 映射、`## 知识导航`/`## 知识导航补充`/`## 导航`/`## MemRoute 检索与维护` 等承载路由表或命令清单的标题；
+   - 具体对象清单：具体 `memory/<topic>.md`、`tasks/<task>/task.md`、`batch.md`、`plans/<scenario>/plan.md`、`reference/<ref>.md` 的文件名/路径，或它们的主题、摘要、结论、章节现状；
+   - 动态信息：任务/批次进度、成员、环境取值（集群、域名、URL 等）、可变命令参数全集、索引/统计数字。
+
+   “简短”只约束规则正文，**稳定规则可以写全，动态内容一律不写**。知识在哪里、有什么内容、用什么命令、当前状态如何，一律由 `memroute route`/`list` 和文件自身回答（`memory/` 的 `stable_fact`/`runbook` 与 `tasks/`、`plans/` 的 `task_experience`/`plan` 都是召回候选；`route` 返回为空时，用 `memroute list --workspace <workspace>` 列出该 workspace 的全部知识再按需阅读）。`AGENTS.md` 只写“规则、边界、何时如何检索”，不写“知识在哪、有哪些知识、当前是什么状态”；示例标题用占位名（如 `<topic>`、`<task-name>`、`<scenario>`、`<ref-name>`），不写真实主题/文件名。涉及代码级约定时另加 `## 代码引用规范`。
+
+   AGENTS.md 自身变化也应很少：只有规则变更时才修改；知识的新增、更新、删除、任务/批次进度与命令输出都不得改动 AGENTS.md。
 4. 在 `<collection-root>/memroute.toml` 注册每个 workspace；根 `.gitignore` 必须忽略 `.memroute/`。
-5. 只在已有可复用且可追溯事实时建立 `memory/` 内容；不要为占位创建空知识文件。
-6. 在 `tasks/<task-name>/task.md` 记录目标、拆解、环境、风险边界和已加载知识。
+5. 只在已有可复用且可追溯事实时用 `memroute create memory --workspace <ws> --topic <topic> --kind stable_fact|runbook --review-source <task.md#章节> [--source <URL>...]` 建立 `memory/` 内容；不要为占位创建空知识文件，不得直接写 `memory/` 文件。
+6. 初始任务用 `memroute create task --workspace <ws> --task <t> --with-batch ...` 建立 `tasks/<task-name>/task.md` 与 `batch.md`（首个批次随 `--with-batch` 开启），目标/任务拆解/依赖/已加载知识均随后用 `memroute update task` 写入；任务进度只写 `batch.md`，不写 `task.md`。
+7. 每个外部引用用 `memroute create ref --workspace <ws> --ref <ref-name> --title ... --location ...` 建立 `reference/<ref-name>.md`；依赖方用 `memroute update task|plan ... --add-dep 'Ref:reference/<ref-name>.md[#章节]'` 在 `## 依赖` 中引用。
 
 最小 `memroute.toml` 结构如下，workspace 名称与路径必须由当前用户的 collection 决定：
 
@@ -153,9 +167,10 @@ memroute --root <collection-root> feedback --request-id <request-id> --chunk-ids
 
 ## 任务开始流程
 
-1. 创建当前任务的 `tasks/<task-name>/`、`scripts/<task-name>/` 与 `task.md`。
+1. 用 `memroute create task --workspace <workspace> --task <task-name> --with-batch` 创建当前任务的 `tasks/<task-name>/`、`scripts/<task-name>/`、`task.md` 与 `batch.md`（首个批次开始时间记在 `batch.md`）。
 2. 读取所属 workspace 的 L0 `AGENTS.md`，从任务请求提取 L1：目标、实体、环境、动作、生命周期与风险。
-3. 运行 `index`，再执行以下路由命令，获取最多 3--8 个证据片段：
+3. 用 `memroute update task --section 目标 --replace` / `--section 任务拆解 --append` 写入目标、边界与风险、任务拆解；需要参考某个场景计划时，用 `memroute update task ... --add-dep 'L2:plans/<scenario>/plan.md#章节' --purpose <用途>` 在 `## 依赖` 中声明（`--pin` 可冻结指纹），只引用需要的 plan 章节，不复制 plan 内容。不得手工编辑 `task.md`。
+4. 运行 `memroute index`，再执行以下路由命令，获取最多 3--8 个证据片段：
 
 ```bash
 memroute --root <collection-root> route "<task-summary>" --workspace <workspace> --intent <action> --entity <entity> --environment <environment> --limit 3 --task-id <task-name> --json
@@ -173,17 +188,173 @@ memroute --root <collection-root> route "<task-summary>" --workspace <workspace>
    memroute --root <collection-root> list --workspace <workspace> --detail --json
    ```
 
-   `list` 支持 `workspace`（列出 workspace 全部）、`path`（列出某目录）与 `#heading`（列出某标题）目标。`route` 为空时按 `blocked` 回填 `feedback` 并在 `task.md` 记录兜底所用的 `list` 目标；若 `route` 有候选但未采用，按 `rejected`/`background`/`needs-ref` 回填，不得跳过。
-4. 按路由输出中的 `path`、`heading_path` 与行号读取源内容；`l1_context`（稳定事实/手册）优先于 `l2_context`（任务经历/计划）。
-5. 涉及生产变更、权限、删除、迁移、数据一致性或其他高风险行为时，必须添加 `--risk high`，并读取返回的 `refs`（Ref 外部权威）入口、核验原始系统后再执行。
-6. 在 `task.md` 的“已加载知识”记录实际采用的文件路径、章节/行号和 Ref 核验来源；每次 `route` 返回 `request_id` 后**本轮必须回填一次** `feedback`（按上节五档口径），在 `task.md` 记录对应的 `request_id` 与 outcome。一次 route 都没回填视为任务未完成。
+   `list` 支持 `workspace`（列出 workspace 全部）、`path`（列出某目录）与 `#heading`（列出某标题）目标。`route` 为空时按 `blocked` 回填 `feedback` 并在 `batch.md` 对应批次记录兜底所用的 `list` 目标；若 `route` 有候选但未采用，按 `rejected`/`background`/`needs-ref` 回填，不得跳过。
+5. 按路由输出中的 `path`、`heading_path` 与行号读取源内容；`l1_context`（稳定事实/手册）优先于 `l2_context`（任务经历/计划）。
+6. 涉及生产变更、权限、删除、迁移、数据一致性或其他高风险行为时，必须添加 `--risk high`，并读取返回的 `refs`（Ref 外部权威）入口、核验原始系统后再执行。
+7. 用 `memroute update task` 在 `task.md` 的“已加载知识”追加实际采用的 memory 章节、task/plan 章节和 Ref 核验结论（文件路径、章节/行号、核验项与结果）；每次 `route` 返回 `request_id` 后**本轮必须回填一次** `feedback`（按上节五档口径）。一次 route 都没回填视为任务未完成。
+8. 执行中只推进 `batch.md`：用 `memroute batch add/finish/update/append` 记录每个批次的开始/结束时间、所处步骤及推进结果；不在 `batch.md` 记录步骤如何执行（步骤说明与拆解在 `task.md`），也不在 `task.md` 记录进度。`feedback` 的 `request_id` 与 outcome 记在 `batch.md` 的对应条目里。
+
+## 知识文件章节模板
+
+章节名是机器读取的契约：二级标题名称逐字固定、不得改名或加别名，同名二级标题在每个文件中唯一；三级标题可自由使用，不参与写入寻址。章节内格式由 CLI 生成，调用方只传值，不得手改其他章节。
+
+### 通用头部（所有知识文件）
+
+```markdown
+# <标题>
+
+> 适用范围：<环境/集群/命名空间，可多个>
+> 最近核验时间：YYYY-MM-DD
+> 权威来源：<URL 列表>
+> canonical：<workspace/path#章节 或 外部系统标识>
+
+## 依赖
+- `L1:memory/<topic>.md#<章节>@sha256:<hex>` — 用途：...
+- `L2:plans/<scenario>/plan.md#<章节>` — 用途：...（仅 task 可写）
+- `Ref:reference/<ref-name>.md#<章节>` — 用途：...
+```
+
+- `## 依赖` 是依赖声明的**唯一**位置，格式固化：每个依赖一个 `-`（或 `*`）列表项，`级别:目标[#章节][@sha256:<hex>]` 加 `— 用途`；级别只用 `L1`（memory）、`L2`（plan 章节，仅 task 可写）、`Ref`（外部引用）。文档其他位置出现的类似依赖行一律忽略：只能写入文档唯一的二级 `## 依赖` 章节（同名二级标题重复时视为无依赖声明）；不写 `引用：` 等其他声明形式。`## 依赖` 不进索引，只作机器可读声明（由 CLI `update --add-dep/--remove-dep` 受控增删）。
+- `memory/` 第一版不写 `## 依赖`；它的被引用关系由 `impact`/`audit` 反查。
+- plan 的 `## 依赖` 只允许 `L1` 与 `Ref`，**禁止 `L2`**；task 按需单向引用 plan 章节，plan 不引用 task。
+- `Ref:` 是执行前必须核验的入口；文件头 `> 权威来源：` 是结论出处，二者语义不混用。
+
+### `memory/<topic>.md`（L1，`stable_fact` 或 `runbook`）
+
+`stable_fact`：
+
+```markdown
+## 事实
+## 约束
+## 依据
+## 决策记录      （append-only：- YYYY-MM-DD: 结论 + 原因 + 来源）
+## 关联          （可选：普通链接，非依赖声明）
+```
+
+`runbook`：
+
+```markdown
+## 适用场景
+## 前置条件
+## 操作步骤
+## 验证/验收
+## 回滚
+## 依据
+```
+
+- 只在已有可复用、可追溯、已确认的事实时创建；创建时不写空章节占位。
+- 核心章节（事实/约束/适用场景/前置条件/操作步骤/验证/回滚/依据）允许替换与删除（删除需 `--yes`，被 `@sha256` 指纹引用时需 `--force`）；`决策记录` 只追加；`依据` 默认只追加。
+- 修改核心章节用 `memroute update memory --topic <topic> --section <章节> --replace --from-file/--stdin --expected-hash <hex>`，防止误覆盖。
+
+### `tasks/<task-name>/task.md`（L2，低频）
+
+只存任务说明与使用的知识，**不记录进度**：
+
+```markdown
+## 依赖          （L1 memory 章节、L2 plan 章节、Ref；按需）
+## 目标          （目标、环境、边界与风险）
+## 任务拆解      （- [ ] 一步说明；步骤如何进行写在这里）
+## 已加载知识    （append-only：- `memory/<topic>.md#章节`：行 X--Y；用途；Ref 核验项与结论）
+```
+
+- 修改只经 `memroute update task`：`## 目标` 用 `--replace`（建议带 `--expected-hash`）；`## 任务拆解` 用 `--append/--replace` 改条目；`## 已加载知识` 只追加（`--append` 或 `--append-knowledge`）；`## 依赖` 只用 `--add-dep/--remove-dep [--purpose ...] [--pin]`，不手写依赖行。
+- 任务拆解写“做什么、怎么做”的说明；勾选状态、批次时间、推进结果不放这里。
+
+### `tasks/<task-name>/batch.md`（L2，高频，只记录批次与推进结果）
+
+记录每个批次的开始/结束时间与步骤推进结果，**不记录步骤如何执行**（步骤说明在 `task.md`）：
+
+```markdown
+# <task-name> 批次与进度
+
+## 状态总览          （由 CLI 依据各批次重算，不手写）
+
+## 批次 1：<标题>
+开始时间：YYYY-MM-DD HH:MM
+结束时间：-              （未结束为 -）
+步骤：<task.md 任务拆解中的步骤名称或编号>
+推进结果：-              （如：完成 / 部分完成 / 阻塞：原因）
+- YYYY-MM-DD: 记录（可含 request_id、outcome、引用的章节）
+
+## 批次 2：<标题>
+...
+```
+
+- 每个批次是一个二级标题 `## 批次 N：<标题>`（`N` 由 CLI 递增生成，标题可省略为 `## 批次 N`）；批次可有多个。
+- 固定字段（`开始时间`、`结束时间`、`步骤`、`推进结果`）由 CLI 受控更新；其下 `- ` 记录只追加。
+- `batch.md` 的创建、字段更新与记录追加只经 `memroute batch`（及 `create task --with-batch`），不得用编辑器/脚本直接改；由 `memroute batch` 维护，不手改字段名：
+  - `memroute batch add --workspace <ws> --task <t> [--title <标题>] [--step <步骤>] [--started <时间>]`
+  - `memroute batch finish --workspace <ws> --task <t> --batch <N> [--ended <时间>] [--result <推进结果>]`
+  - `memroute batch update --workspace <ws> --task <t> --batch <N> [--step <步骤>] [--result <推进结果>]`
+  - `memroute batch append --workspace <ws> --task <t> --batch <N> --note "<记录>" [--request-id <id> --outcome used]`
+  - `memroute batch list --workspace <ws> --task <t> [--json]`
+  - `memroute batch remove --workspace <ws> --task <t> --batch <N> --yes`
+- `batch.md` 不写 `## 依赖`；批次删除只删进度，不改 `task.md`。
+- `create task --with-batch` 会同时创建 `batch.md` 并直接开启 `批次 1`（含开始时间，`结束时间`/`推进结果` 为 `-`）。
+
+### `plans/<scenario>/plan.md`（L2）
+
+```markdown
+## 依赖          （仅 L1 与 Ref）
+## 目标
+## 前置条件
+## 步骤          （有序列表；每步可引用具体 L1 章节）
+## 验收标准      （停止条件）
+## 回滚/止损
+## 风险与授权边界
+## Ref 复核记录   （append-only：- YYYY-MM-DD: `Ref:...`；核验项；结论）
+```
+
+- 风险高（含 `Ref:` 依赖或 risk high）时 `回滚/止损` 与 `风险与授权边界` 必须非空。
+- `## 依赖` 只由 `memroute update plan ... --add-dep/--remove-dep`（`--pin` 可冻结指纹）增删，不手写依赖行；CLI 增删后自动跑 `plan check`，输出 `VALID/CHANGED/BROKEN`；变更后用 `memroute plan rebind` 刷新快照。
+- 不建立与 task 的连接，不写 `L2:` 依赖，不记录 task 执行情况。
+
+### `reference/<ref-name>.md`（Ref，每个外部引用一个文件）
+
+```markdown
+# <外部引用名称>
+
+> 最近核验时间：YYYY-MM-DD
+
+## 定位          （地址：URL/路径/系统标识；系统或服务名）
+## 核验项        （执行前必须确认的点，逐条列出）
+## 入口与负责人  （文档入口、负责人/团队）
+```
+
+- 只登记核验入口、核验项与最近核验时间；**不缓存网页快照或敏感原文**，真实状态以原始系统为准。
+- 依赖方写 `Ref:reference/<ref-name>.md` 或 `Ref:reference/<ref-name>.md#核验项`；`audit --refs` 依据 `最近核验时间` 判断过期。
+- 创建与修改只经 `memroute create ref` / `memroute update ref`（章节正文、`--location`、`--check-item`、`--verified-at`），不得直接编辑 `reference/` 文件；核验后由 `memroute update ref --ref <ref-name> --verified-at <日期>` 刷新时间，并在引用方的 `Ref 复核记录`/`已加载知识` 里用 `memroute update ... --append` 追加核验结论。
+
+## 知识写入命令（create / update / delete）
+
+`memory/`、`tasks/`、`plans/`、`reference/` 下文件的内容（章节正文、标题/元数据、依赖声明、`batch.md` 字段）的新增、修改、删除**一律通过 `memroute` 命令**完成：不得用编辑器、`sed`、`cat >`、脚本或 `apply_patch` 直接改这些知识文件，也不得绕开 CLI 自行拼装章节或依赖行。唯一例外是初始化步骤创建 `AGENTS.md`、`memroute.toml`、`.gitignore` 及目录（这些不是受管知识文件）；`AGENTS.md` 规则变化时可手工修改，但不得写入依赖知识文件的内容。CLI 当前不会拒绝绕过它的编辑，因此这是调用方必须遵守的治理约束：直接用编辑器改的文件会跳过章节/依赖校验、`--expected-hash` 乐观锁与自动 `index`/`plan check`，并让事件日志缺失对应记录。所有写命令默认在**同一 collection 根目录与同一事件日志**下运行，写后自动 `index` 并输出新 `content_hash`；事件日志只记命令、workspace、类型、路径哈希、`content_hash` 与动作，不记正文。
+
+| 知识项 | create | update | delete |
+|---|---|---|---|
+| memory | `create memory --workspace <ws> --topic <topic> --kind stable_fact\|runbook --review-source <task.md#章节> [--source <URL>...] [--scope ...] [--verified-at <日期>]` | `update memory --workspace <ws> --topic <t> [--section <章节> --replace/--append --from-file/--stdin [--expected-hash <hex>]] [--title/--scope/--verified-at/--source/--canonical ...]` | `delete memory --workspace <ws> --topic <t> [--section <章节>] [--dry-run] [--yes] [--force]` |
+| task | `create task --workspace <ws> --task <t> [--goal ...] [--risk low\|normal\|high] [--with-batch]`，同时建 `scripts/<t>/` | `update task --workspace <ws> --task <t> [--section <章节> --replace/--append --from-file/--stdin [--expected-hash <hex>]] [--append-knowledge <行>...] [--add-dep/--remove-dep [--purpose ...] [--pin]] [--title/--scope/--verified-at/--source/--canonical ...]` | `delete task --workspace <ws> --task <t> [--dry-run] [--yes] [--force] [--with-batch] [--with-scripts]`，**默认只删 `task.md`**，`batch.md` 与 `scripts/` 需显式参数 |
+| plan | `create plan --workspace <ws> --scenario <s> [--goal ...]` | `update plan --workspace <ws> --scenario <s> [--section <章节> --replace/--append --from-file/--stdin [--expected-hash <hex>]] [--add-dep/--remove-dep [--purpose ...] [--pin]]`（拒绝 `L2:`，依赖变动后自动 `plan check`） | `delete plan --workspace <ws> --scenario <s> [--dry-run] [--yes] [--force]`，同时清理 `.memroute/plan-state/` 对应快照 |
+| ref | `create ref --workspace <ws> --ref <ref-name> --title <名称> --location <URL/路径> [--check-item ...] [--owner ...]` | `update ref --workspace <ws> --ref <ref-name> [--section <章节> --replace/--append ...] [--location ...] [--check-item ...] [--verified-at <日期>]` | `delete ref --workspace <ws> --ref <ref-name> [--dry-run] [--yes] [--force]` |
+
+写入规则：
+
+- 路径固定：`memory/<topic>.md`、`tasks/<task-name>/task.md`、`tasks/<task-name>/batch.md`、`plans/<scenario>/plan.md`、`reference/<ref-name>.md`；`create` 时文件已存在即报错，目录不存在则创建。
+- `update --section` 只允许模板中约定的章节；未知章节需 `--create-section`，否则报错并列出可用章节。写前解析文件确认章节唯一、`--expected-hash` 一致；写后重解析确认只改动目标章节。`--expected-hash` 取章节正文（标题行起、去除尾部空行）的 `sha256`，与 `route`/`list` 输出的 `content_hash` 一致。凡 `--replace` 修改已有章节，都必须带 `--expected-hash`（CLI 目前把它当可选校验，这里作为治理要求强制执行，避免并发/误覆盖）。
+- `## 依赖` 只作机器可读声明，不进索引；增删只经 `memroute update ... --add-dep/--remove-dep [--purpose ...] [--pin]`，不得手工编辑依赖行；依赖状态只通过 `memroute route` 的 `dependencies`、`memroute plan check` 与 `memroute audit --fingerprints` 查看。
+- `delete` 默认 `--dry-run`：列出引用方与将变为 `BROKEN` 的 `## 依赖` 声明；执行需 `--yes`；目标被 `@sha256` 指纹引用时需 `--force`。删除不级联修改引用方，由 `plan check`/`audit` 报 `BROKEN` 后人工用 `plan rebind` 或 `update ... --remove-dep/--add-dep` 更新依赖（不手改引用方文件）。
+- 追加类章节（`决策记录`、`已加载知识`、`Ref 复核记录`、`batch.md` 记录行）只允许追加，不得替换。
+- 正文通过 `--from-file`/`--stdin` 传入，不放在命令行参数里；不得写入密码、Cookie、Token、私钥、个人数据、内部地址或完整敏感请求体。
+- 创建 `memory` 前须有人确认 `review` 候选（或等价的人工确认）：可复用、正确、有权威来源；`create memory` 必须带 `--review-source <task.md#章节>` 记录出处（缺省报错），`--source <URL>` 记录权威来源。`review` 只出候选、不改文件，不得把 task 观察自动提升为 memory。
 
 ## 知识维护流程
 
-- 更新 `memory/`、`AGENTS.md` 或任务记录后运行 `index`；source hash 会跳过未变化的输入。
-- 修改长期知识后，执行 `impact <workspace>/<path> --json`，检查受影响的索引片段。
-- 定期或实质更新后执行 `audit --json`，检查引用的断链和规模阈值。因 `AGENTS.md` 不再维护知识导航，`audit` 报出的 `un_routed_memory_files` 属预期提示（无导航行引用 `memory/` 文件），不作为缺陷处理；需要确认知识可检索时，用 `memroute list --workspace <workspace>` 查看全部知识或用 `route` 做召回验证。
-- 任务结束后执行 `review --workspace <workspace> --task <task-name> --json`；该命令只提出候选，必须由人工确认可复用性、正确性和权威来源后，才更新 `memory/` 或 `AGENTS.md`。
+- 通过 `memroute create/update/delete/batch` 写入的知识文件会自动 `index` 并输出新 `content_hash`；不得手工改文件来绕过写入命令。若在异常情况下（如修复误操作、恢复备份）不得不手工改动知识文件，改完必须运行 `memroute index`、`memroute plan check`（plan）与 `memroute audit --fingerprints --json`，确认索引与依赖状态一致；source hash 会跳过未变化的输入。
+- `AGENTS.md` 只在规则变化时修改，不得随知识新增/删除、任务进度、命令变化而改动；修改前核对“AGENTS.md 自检”。
+- 修改长期知识后，执行 `memroute impact <workspace>/<path> --json`，检查受影响的索引片段；删除 memory/plan/ref 章节或被引用的文件前，先 `memroute delete ... --dry-run` 查看引用方与 `BROKEN` 列表。
+- 依赖声明变化后（`## 依赖` 增删通过 `update --add-dep/--remove-dep`、目标章节改名通过 `update`/`delete`）运行 `memroute plan check --workspace <ws> <scenario>`（plan）与 `memroute audit --fingerprints --json`（全部 workspace 文档的 `## 依赖` 声明），确认 `VALID`/`CHANGED`/`BROKEN` 状态；`plan check` 退出码 2（`CHANGED`/`BROKEN`）时用 `plan rebind` 或 `update --add-dep/--remove-dep` 修复。
+- 定期或实质更新后执行 `memroute audit --json`，检查引用的断链和规模阈值。因 `AGENTS.md` 不再维护知识导航，`audit` 报出的 `un_routed_memory_files` 属预期提示（无导航行引用 `memory/` 文件），不作为缺陷处理；需要确认知识可检索时，用 `memroute list --workspace <workspace>` 查看全部知识或用 `route` 做召回验证。
+- 需要冻结某个知识点时，用 `memroute update task|plan ... --add-dep '<级别:目标#章节>' --pin [--purpose <用途>]` 在唯一的二级 `## 依赖` 章节的声明列表项上写入内联指纹（渲染为 ``- `L1:memory/x.md#标题@sha256:<hex>` — 用途``，`sha256:` 前缀可省；hex 取 `memroute list --workspace <workspace> '<workspace>/<path>#<heading>' --json` 的 `content_hash`；已有依赖需改指纹时用 `--remove-dep` 再 `--add-dep --pin`，不要手改声明行）；`audit --fingerprints --json` 对全部 workspace 文档的 `## 依赖` 声明校验该指纹，输出 `checked/valid/changed/broken`，任一 `CHANGED`/`BROKEN` 时退出码为 2。`plans/<scenario>/plan.md` 的 `## 依赖` 声明同样支持内联指纹：`plan check` 以声明内联指纹优先于 `.memroute/plan-state` 快照（一致为 `VALID`，内容变化为 `CHANGED`，目标不可解析为 `BROKEN`）；内联指纹与目标 body 不一致时须更新声明或用 `plan rebind` 刷新。写在 `## 依赖` 之外的依赖行不参与任何检查（`plan check`/`audit`/`route` 均不读取）。
+- 任务结束后执行 `memroute review --workspace <workspace> --task <task-name> --json`；该命令只提出候选（不修改文件），必须由人工确认可复用性、正确性和权威来源后，才用 `memroute create memory`/`update memory` 写入 `memory/`（并记录 `--source`）；不得直接写 `memory/` 文件。规则变更才更新 `AGENTS.md`。`review` 读取 `task.md`/`batch.md` 中带确认性措辞和来源的章节作为候选启发式。
 - 需要保护专有实体词（Appkey、Topic、脚本名）或在查询时扩展同义词时，用 `vocab add --kind entity|synonym ... --source <出处>` 维护 `.memroute/vocab/dictionaries.json`；词典只通过 `vocab` 命令修改，变更后 CLI 自动按需重建索引。
 - 需要收窄索引范围时，在 `memroute.toml` 的 workspace 中声明 `index_patterns`，按“先允许后拒绝”匹配（`!pattern` 为拒绝，glob 可用）；省略时默认覆盖 `AGENTS.md`、`memory/`、`tasks/`、`plans/`、`reference/`。
 
@@ -191,10 +362,12 @@ memroute --root <collection-root> route "<task-summary>" --workspace <workspace>
 
 初始化完成和每次修改 `AGENTS.md` 后逐项核对，`audit` 不检查这些项，只能手工或脚本核对：
 
-1. 八个必需二级标题全部存在且逐字一致：`## 概述`、`## 对象约束`、`## 行为指引`、`## 五类信息与存放规则`、`## 知识分层与渐进式加载`、`## MemRoute 检索与维护`、`## 小规模治理边界`、`## 工作范围`。写成“知识分层（L0--L3）”“MemRoute 使用”这类近似名都算缺失。
-2. `AGENTS.md` 只维护规则、不维护知识导航：全文不得出现 `## 知识导航`、`## 知识导航补充`、`## 导航` 等承载路由表的标题，也不得写入“主题 → 知识文件 → Ref 边界”之类的大段导航文本；知识一律通过 `memroute route` 检索、为空时用 `memroute list` 列出。
-3. `## MemRoute 检索与维护` 至少含：`index` / `route` / `list` / `feedback` 命令模板（`--event-log off`、`--chunk` 五类取值）、五档 outcome 判定表、“所有 outcome 都要通过 `--chunk` 或 `--chunk-ids-file` 提供候选”的实测限制，以及“`route` 返回为空时用 `list` 兜底”的检索流程。
-4. `memory/` 每新增一个文件，运行 `index` 后用 `memroute list --workspace <workspace>` 确认该文件已被索引并可列出（或 `route` 能召回）；`audit` 报 `un_routed_memory_files` 属预期提示，不要求补导航行。
+1. 九个必需二级标题全部存在且逐字一致：`## 概述`、`## 对象约束`、`## 行为指引`、`## 知识定位与存放规则`、`## 知识文件章节模板`、`## 知识分层与渐进式加载`、`## 知识维护与写入边界`、`## 小规模治理边界`、`## 工作范围`。写成“知识分层（L0--L3）”“MemRoute 使用”这类近似名都算缺失。
+2. `AGENTS.md` 只维护知识库规则/边界/检索方法，保持简短，不写路由、清单或摘要信息：全文不得出现 `## 知识导航`、`## 知识导航补充`、`## 导航`、`## MemRoute 检索与维护` 等承载路由表或命令清单的标题，也不得写入“主题 → 知识文件 → Ref 边界”之类的大段导航文本；不得点名具体 `memory/<topic>.md`、`tasks/<task>/task.md`（`batch.md`）、`plans/<scenario>/plan.md`、`reference/<ref>.md` 文件或列出其主题、摘要、结论、章节现状；不得写入任务/批次进度、成员或环境取值、索引/统计数字、可变命令参数全集。示例只能用占位名（`<topic>`、`<task-name>`、`<scenario>`、`<ref-name>`）。知识一律通过 `memroute route` 检索、为空时用 `memroute list` 列出。`## 行为指引` 只写“何时、如何检索”和硬规则，不写完整命令模板（命令用 `memroute --help` 或 `memroute list` 的结果为准）。
+3. `## 知识文件章节模板` 至少含：memory（stable_fact/runbook）、task、batch、plan、ref 的固定二级章节名，`## 依赖` 的写法与三级别（L1/L2/Ref）及 plan 禁止 `L2` 的规则，追加型章节清单（决策记录、已加载知识、Ref 复核记录、batch 记录行）。
+4. `## 知识维护与写入边界` 至少含：**受管知识文件（`memory/`、`tasks/`、`plans/`、`reference/`）的内容、依赖与删除一律经 `memroute create/update/delete/batch` 写入、不得用编辑器/脚本直接改**（含依赖只用 `--add-dep/--remove-dep`、检查只用 `plan check`/`audit`/`route`）、`memroute create/update/delete/batch` 的用途与受控章程（`--section`、`--expected-hash`、`--from-file/--stdin`）、`delete` 默认 `--dry-run` + `--yes` + 被指纹引用时 `--force`、`delete task` 默认只删 `task.md`（`--with-batch`/`--with-scripts` 显式删除）、`review` 只出候选需人工确认、写后 `index`/`plan check`/`audit --fingerprints`。
+   `## 知识文件章节模板` 至少注明：`## 依赖` 只能经 `memroute update ... --add-dep/--remove-dep` 增删（`--pin` 冻结 `@sha256` 指纹），不得手写依赖行。
+5. `memory/` 每新增一个文件，运行 `index` 后用 `memroute list --workspace <workspace>` 确认该文件已被索引并可列出（或 `route` 能召回）；`audit` 报 `un_routed_memory_files` 属预期提示，不要求补导航行。
 
 ### 执行记录分析
 
@@ -212,23 +385,28 @@ memroute --root <collection-root> analyze --workspace <workspace> --json
 ```markdown
 # [任务名称]
 
-## 状态
-[未开始 / 进行中 / 已完成 / 已搁置]
+> 适用范围：[环境/集群]
+> 最近核验时间：YYYY-MM-DD
+> 风险边界：normal | high
+> 权威来源：[URL]
+
+## 依赖
+- `L1:memory/<topic>.md#<章节>@sha256:<hex>` — 用途：...
+- `L2:plans/<scenario>/plan.md#步骤` — 本任务按需引用的 plan 章节
+- `Ref:reference/<ref-name>.md#核验项` — 执行前核验
 
 ## 目标
 [目标、环境、边界与风险]
 
-## 已加载知识
-- `memory/<topic>.md`：第 N 节（行 X--Y）；用途：...
-- [权威来源标题](https://example.com)：核验项：...
-
-## 拆解
-- [ ] 子任务 1
+## 任务拆解
+- [ ] 子任务 1（写做什么、怎么做）
 - [ ] 子任务 2
 
-## 记录
-- YYYY-MM-DD: [进展、证据、决策与 MemRoute 审计/复盘结果]
+## 已加载知识
+- `memory/<topic>.md#<章节>`：行 X--Y；用途：...；Ref 核验项与结论：...
 ```
+
+进度、批次开始/结束时间与推进结果只写在同目录 `tasks/<task-name>/batch.md`（由 `memroute batch` 维护），不写入 `task.md`，也不在 `task.md` 追加进度记录。
 
 ## 小规模升级边界
 

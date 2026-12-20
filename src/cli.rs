@@ -65,6 +65,436 @@ pub(crate) enum Command {
     Vocab(VocabArgs),
     /// Check or update plan dependencies against current knowledge states.
     Plan(PlanArgs),
+    /// Create a knowledge item from the fixed section template.
+    Create(CreateArgs),
+    /// Update a fixed section, append-only section, or dependency of a knowledge item.
+    Update(UpdateArgs),
+    /// Delete a knowledge item or section after showing its dependents.
+    Delete(DeleteArgs),
+    /// Maintain per-task batch progress in `tasks/<task>/batch.md`.
+    Batch(BatchArgs),
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct CreateArgs {
+    #[command(subcommand)]
+    pub(crate) command: CreateCommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum CreateCommand {
+    /// Create `memory/<topic>.md` (kind `stable_fact` or `runbook`).
+    Memory {
+        #[arg(long)]
+        workspace: String,
+        #[arg(long)]
+        topic: String,
+        /// Memory kind: `stable_fact` or `runbook`.
+        #[arg(long, value_enum)]
+        kind: MemoryKindArg,
+        #[arg(long, allow_hyphen_values = true)]
+        title: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        scope: Option<String>,
+        /// Date `YYYY-MM-DD` recorded as `最近核验时间`.
+        #[arg(long)]
+        verified_at: Option<String>,
+        /// Authority URL (repeatable); recorded as `权威来源`.
+        #[arg(long = "source")]
+        sources: Vec<String>,
+        /// Required provenance, e.g. `tasks/<task>/task.md#章节` of the confirmed review candidate.
+        #[arg(long)]
+        review_source: String,
+        #[arg(long)]
+        canonical: Option<String>,
+    },
+    /// Create `tasks/<task>/task.md`, `scripts/<task>/`, and optionally `batch.md`.
+    Task {
+        #[arg(long)]
+        workspace: String,
+        #[arg(long)]
+        task: String,
+        #[arg(long, allow_hyphen_values = true)]
+        title: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        scope: Option<String>,
+        #[arg(long)]
+        verified_at: Option<String>,
+        /// Authority URL (repeatable).
+        #[arg(long = "source")]
+        sources: Vec<String>,
+        /// Initial `## 目标` body (values may start with `-`).
+        #[arg(long, allow_hyphen_values = true)]
+        goal: Option<String>,
+        /// Risk level recorded in the header.
+        #[arg(long, value_enum)]
+        risk: Option<Risk>,
+        /// Also create `batch.md` with `状态总览` and start the first batch.
+        #[arg(long)]
+        with_batch: bool,
+    },
+    /// Create `plans/<scenario>/plan.md`.
+    Plan {
+        #[arg(long)]
+        workspace: String,
+        #[arg(long)]
+        scenario: String,
+        #[arg(long, allow_hyphen_values = true)]
+        title: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        scope: Option<String>,
+        #[arg(long)]
+        verified_at: Option<String>,
+        #[arg(long = "source")]
+        sources: Vec<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        goal: Option<String>,
+    },
+    /// Create `reference/<name>.md` and refresh the index.
+    Ref {
+        #[arg(long)]
+        workspace: String,
+        #[arg(long = "ref", value_name = "REF_NAME")]
+        name: String,
+        #[arg(long, allow_hyphen_values = true)]
+        title: String,
+        /// Address of the external system (URL, path, or system identifier).
+        #[arg(long)]
+        location: String,
+        #[arg(long)]
+        verified_at: Option<String>,
+        /// `核验项` entry (repeatable).
+        #[arg(long = "check-item")]
+        check_items: Vec<String>,
+        #[arg(long)]
+        owner: Option<String>,
+        #[arg(long)]
+        canonical: Option<String>,
+    },
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct UpdateArgs {
+    #[command(subcommand)]
+    pub(crate) command: UpdateCommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum UpdateCommand {
+    /// Update `memory/<topic>.md` sections or metadata header.
+    Memory {
+        #[arg(long)]
+        workspace: String,
+        #[arg(long)]
+        topic: String,
+        #[command(flatten)]
+        section: SectionUpdateArgs,
+        #[arg(long, allow_hyphen_values = true)]
+        title: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        scope: Option<String>,
+        #[arg(long)]
+        verified_at: Option<String>,
+        #[arg(long = "source")]
+        sources: Vec<String>,
+        #[arg(long)]
+        canonical: Option<String>,
+    },
+    /// Update `tasks/<task>/task.md` sections or dependency declarations.
+    Task {
+        #[arg(long)]
+        workspace: String,
+        #[arg(long)]
+        task: String,
+        #[command(flatten)]
+        section: SectionUpdateArgs,
+        #[command(flatten)]
+        dep: DependencyUpdateArgs,
+        /// Append one line to `## 已加载知识` (append-only; repeatable; values may start with `-`).
+        #[arg(long = "append-knowledge", allow_hyphen_values = true)]
+        append_knowledge: Vec<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        title: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        scope: Option<String>,
+        #[arg(long)]
+        verified_at: Option<String>,
+        #[arg(long = "source")]
+        sources: Vec<String>,
+        #[arg(long)]
+        canonical: Option<String>,
+    },
+    /// Update `plans/<scenario>/plan.md` sections or dependency declarations.
+    Plan {
+        #[arg(long)]
+        workspace: String,
+        #[arg(long)]
+        scenario: String,
+        #[command(flatten)]
+        section: SectionUpdateArgs,
+        #[command(flatten)]
+        dep: DependencyUpdateArgs,
+        #[arg(long, allow_hyphen_values = true)]
+        title: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        scope: Option<String>,
+        #[arg(long)]
+        verified_at: Option<String>,
+        #[arg(long = "source")]
+        sources: Vec<String>,
+        #[arg(long)]
+        canonical: Option<String>,
+    },
+    /// Update `reference/<name>.md` sections, metadata, or verification date.
+    Ref {
+        #[arg(long)]
+        workspace: String,
+        #[arg(long = "ref", value_name = "REF_NAME")]
+        name: String,
+        #[command(flatten)]
+        section: SectionUpdateArgs,
+        /// Replace the `- 地址：` line in `## 定位`.
+        #[arg(long, allow_hyphen_values = true)]
+        location: Option<String>,
+        /// Append one `核验项` list item (repeatable; values may start with `-`).
+        #[arg(long = "check-item", allow_hyphen_values = true)]
+        check_items: Vec<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        title: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        scope: Option<String>,
+        #[arg(long)]
+        verified_at: Option<String>,
+        #[arg(long = "source")]
+        sources: Vec<String>,
+        #[arg(long)]
+        canonical: Option<String>,
+    },
+}
+
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Args, Clone, Debug, Default)]
+pub(crate) struct SectionUpdateArgs {
+    /// Fixed section title (see the knowledge file templates).
+    #[arg(long)]
+    pub(crate) section: Option<String>,
+    /// Replace the section body with the supplied text (requires `--expected-hash`).
+    #[arg(long, conflicts_with = "append")]
+    pub(crate) replace: bool,
+    /// Append the supplied text to the section body (only for append-only sections).
+    #[arg(long, conflicts_with = "replace")]
+    pub(crate) append: bool,
+    /// Create a new second-level section with the supplied body when absent.
+    #[arg(long)]
+    pub(crate) create_section: bool,
+    /// Optimistic lock: `content_hash` of the section body currently on disk.
+    #[arg(long)]
+    pub(crate) expected_hash: Option<String>,
+    /// Read the body text from this file.
+    #[arg(long, value_name = "PATH", conflicts_with = "stdin")]
+    pub(crate) from_file: Option<PathBuf>,
+    /// Read the body text from standard input.
+    #[arg(long, conflicts_with = "from_file")]
+    pub(crate) stdin: bool,
+}
+
+#[derive(Args, Clone, Debug, Default)]
+pub(crate) struct DependencyUpdateArgs {
+    /// Dependency to add under `## 依赖`.
+    #[arg(long)]
+    pub(crate) add_dep: Vec<String>,
+    /// Dependency target to remove from `## 依赖`.
+    #[arg(long)]
+    pub(crate) remove_dep: Vec<String>,
+    /// Purpose text recorded after `—` on added dependency lines; repeat to
+    /// pair with each `--add-dep` by position (one value applies to all).
+    #[arg(long, allow_hyphen_values = true)]
+    pub(crate) purpose: Vec<String>,
+    /// Pin the added dependency lines with the current `@sha256:<hex>` of the target section.
+    #[arg(long)]
+    pub(crate) pin: bool,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct DeleteArgs {
+    #[command(subcommand)]
+    pub(crate) command: DeleteCommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum DeleteCommand {
+    /// Delete `memory/<topic>.md` or one of its sections.
+    Memory {
+        #[arg(long)]
+        workspace: String,
+        #[arg(long)]
+        topic: String,
+        #[arg(long)]
+        section: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        yes: bool,
+        /// Proceed although `@sha256` fingerprints reference the target.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Delete `tasks/<task>/task.md`; `batch.md` and `scripts/` need explicit flags.
+    Task {
+        #[arg(long)]
+        workspace: String,
+        #[arg(long)]
+        task: String,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        force: bool,
+        /// Also delete `tasks/<task>/batch.md`.
+        #[arg(long)]
+        with_batch: bool,
+        /// Also delete `scripts/<task>/`.
+        #[arg(long)]
+        with_scripts: bool,
+    },
+    /// Delete `plans/<scenario>/plan.md` and its plan-state snapshot.
+    Plan {
+        #[arg(long)]
+        workspace: String,
+        #[arg(long)]
+        scenario: String,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Delete `reference/<name>.md`.
+    Ref {
+        #[arg(long)]
+        workspace: String,
+        #[arg(long = "ref", value_name = "REF_NAME")]
+        name: String,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct BatchArgs {
+    #[command(subcommand)]
+    pub(crate) command: BatchCommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum BatchCommand {
+    /// Start a new batch in `tasks/<task>/batch.md` (creates the file if needed).
+    Add(BatchAddArgs),
+    /// Close a batch: set `结束时间` and `推进结果`.
+    Finish(BatchFinishArgs),
+    /// Update a batch's `步骤` or `推进结果`.
+    Update(BatchUpdateArgs),
+    /// Append a record line to a batch.
+    Append(BatchAppendArgs),
+    /// List batches with their fields.
+    List(BatchListArgs),
+    /// Remove a batch from `batch.md`.
+    Remove(BatchRemoveArgs),
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct BatchAddArgs {
+    #[arg(long)]
+    pub(crate) workspace: String,
+    #[arg(long)]
+    pub(crate) task: String,
+    #[arg(long)]
+    pub(crate) title: Option<String>,
+    /// Step name or number from `task.md` (`任务拆解`).
+    #[arg(long, allow_hyphen_values = true)]
+    pub(crate) step: Option<String>,
+    /// Start time (default: now, `YYYY-MM-DD HH:MM`).
+    #[arg(long)]
+    pub(crate) started: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct BatchFinishArgs {
+    #[arg(long)]
+    pub(crate) workspace: String,
+    #[arg(long)]
+    pub(crate) task: String,
+    #[arg(long)]
+    pub(crate) batch: u32,
+    /// End time (default: now).
+    #[arg(long)]
+    pub(crate) ended: Option<String>,
+    #[arg(long, allow_hyphen_values = true)]
+    pub(crate) result: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct BatchUpdateArgs {
+    #[arg(long)]
+    pub(crate) workspace: String,
+    #[arg(long)]
+    pub(crate) task: String,
+    #[arg(long)]
+    pub(crate) batch: u32,
+    #[arg(long, allow_hyphen_values = true)]
+    pub(crate) step: Option<String>,
+    #[arg(long, allow_hyphen_values = true)]
+    pub(crate) result: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct BatchAppendArgs {
+    #[arg(long)]
+    pub(crate) workspace: String,
+    #[arg(long)]
+    pub(crate) task: String,
+    #[arg(long)]
+    pub(crate) batch: u32,
+    #[arg(long, allow_hyphen_values = true)]
+    pub(crate) note: String,
+    /// Route request id whose candidates were used in this record.
+    #[arg(long)]
+    pub(crate) request_id: Option<String>,
+    #[arg(long, value_enum)]
+    pub(crate) outcome: Option<FeedbackOutcome>,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct BatchListArgs {
+    #[arg(long)]
+    pub(crate) workspace: String,
+    #[arg(long)]
+    pub(crate) task: String,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct BatchRemoveArgs {
+    #[arg(long)]
+    pub(crate) workspace: String,
+    #[arg(long)]
+    pub(crate) task: String,
+    #[arg(long)]
+    pub(crate) batch: u32,
+    #[arg(long)]
+    pub(crate) yes: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub(crate) enum MemoryKindArg {
+    #[value(name = "stable_fact")]
+    StableFact,
+    Runbook,
 }
 
 #[derive(Args, Clone, Copy, Debug)]
@@ -147,6 +577,11 @@ pub(crate) struct AuditArgs {
     /// Focus on reference (Ref) integrity and freshness checks.
     #[arg(long)]
     pub(crate) refs: bool,
+
+    /// Validate inline content fingerprints (`@sha256:<hex>`) declared in
+    /// `## 依赖` sections of every workspace document.
+    #[arg(long)]
+    pub(crate) fingerprints: bool,
 
     /// Also probe external targets. Network probing is limited; unreachable
     /// targets are reported as UNVERIFIED, never failed.

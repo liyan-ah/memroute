@@ -81,6 +81,76 @@ pub(crate) fn save_plan_state(
         .with_context(|| format!("write plan state {}", path.display()))
 }
 
+/// Remove the plan-state snapshot and its rebind history for a deleted plan.
+/// A missing snapshot is not an error; an empty workspace directory is
+/// removed as well.
+pub(crate) fn delete_plan_state(root: &Path, workspace: &str, scenario: &str) -> Result<bool> {
+    let path = PlanState::path(root, workspace, scenario);
+    let history = path.with_extension("rebinds.json");
+    let mut removed = false;
+    for candidate in [&path, &history] {
+        if candidate.is_file() {
+            fs::remove_file(candidate)
+                .with_context(|| format!("remove plan state {}", candidate.display()))?;
+            removed = true;
+        }
+    }
+    if let Some(parent) = path.parent()
+        && parent.is_dir()
+        && fs::read_dir(parent).is_ok_and(|mut entries| entries.next().is_none())
+    {
+        let _ = fs::remove_dir(parent);
+    }
+    Ok(removed)
+}
+
+/// Evaluate a plan's declared dependencies (in-memory content or the file on
+/// disk) without printing or recording events. Used by `update plan` after a
+/// dependency change and by `plan check`.
+#[derive(Debug, Serialize)]
+pub(crate) struct PlanCheckSummary {
+    pub(crate) status: String,
+    pub(crate) dependencies: Vec<DependencyOutput>,
+}
+
+pub(crate) fn check_plan_dependencies(
+    root: &Path,
+    config: &Config,
+    workspace: &str,
+    scenario: &str,
+    content: &str,
+) -> Result<PlanCheckSummary> {
+    let workspace_config = require_workspace(config, workspace)?;
+    let workspace_root = root.join(&workspace_config.path);
+    let declarations = parse_declarations(content);
+    let state = load_plan_state(root, workspace, scenario).unwrap_or_default();
+    let mut dependencies = Vec::new();
+    for (index, declaration) in declarations.iter().enumerate() {
+        let expected = state.expected_sha256(&declaration.target);
+        let mut dependency = dependency_output(
+            declaration,
+            &workspace_root,
+            &format!("{PLANS_DIR}/{scenario}/plan.md"),
+            expected.as_deref(),
+        );
+        dependency.rank = index + 1;
+        dependencies.push(dependency);
+    }
+    let invalid = dependencies
+        .iter()
+        .filter(|dependency| {
+            !matches!(
+                dependency.status.as_str(),
+                "VALID" | "UNDECLARED" | "UNVERIFIED"
+            )
+        })
+        .count();
+    Ok(PlanCheckSummary {
+        status: if invalid == 0 { "VALID" } else { "INVALID" }.to_owned(),
+        dependencies,
+    })
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct PlanCheckOutput {
     scenario: String,
@@ -117,20 +187,8 @@ pub(crate) fn plan_command(root: &Path, config: &Config, args: PlanArgs) -> Resu
                 .join("plan.md");
             let content = fs::read_to_string(&plan_path)
                 .with_context(|| format!("read plan {}", plan_path.display()))?;
-            let declarations = parse_declarations(&content);
-            let state = load_plan_state(root, &workspace, &scenario).unwrap_or_default();
-            let mut dependencies = Vec::new();
-            for (index, declaration) in declarations.iter().enumerate() {
-                let expected = state.expected_sha256(&declaration.target);
-                let mut dependency = dependency_output(
-                    declaration,
-                    &workspace_root,
-                    &format!("{PLANS_DIR}/{scenario}/plan.md"),
-                    expected.as_deref(),
-                );
-                dependency.rank = index + 1;
-                dependencies.push(dependency);
-            }
+            let summary = check_plan_dependencies(root, config, &workspace, &scenario, &content)?;
+            let dependencies = summary.dependencies;
             let invalid = dependencies
                 .iter()
                 .filter(|dependency| {

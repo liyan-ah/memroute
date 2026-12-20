@@ -1,5 +1,6 @@
 pub(crate) mod analyze;
 pub(crate) mod audit;
+pub(crate) mod batch;
 pub(crate) mod feedback;
 pub(crate) mod impact;
 pub(crate) mod index;
@@ -8,3 +9,4 @@ pub(crate) mod plan;
 pub(crate) mod review;
 pub(crate) mod route;
 pub(crate) mod vocab;
+pub(crate) mod write;

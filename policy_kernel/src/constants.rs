@@ -48,3 +48,46 @@ pub const REFERENCE_PREFIX: &str = "reference/";
 pub const KIND_TASK_EXPERIENCE: &str = "task_experience";
 /// External authority kind.
 pub const KIND_EXTERNAL_AUTHORITY: &str = "external_authority";
+
+/// Section that declares a document's knowledge dependencies.
+pub const DEPENDENCY_SECTION: &str = "依赖";
+/// Section that records a task's batch progress.
+pub const BATCH_SECTION_PREFIX: &str = "批次";
+/// Per-task batch/progress file name inside `tasks/<task>/`.
+pub const BATCH_FILE: &str = "batch.md";
+/// Per-task description file name inside `tasks/<task>/`.
+pub const TASK_FILE: &str = "task.md";
+/// Per-scenario plan file name inside `plans/<scenario>/`.
+pub const PLAN_FILE: &str = "plan.md";
+/// Section holding append-only knowledge usage records.
+pub const LOADED_KNOWLEDGE_SECTION: &str = "已加载知识";
+
+/// Fixed second-level sections per knowledge file type.
+pub const MEMORY_STABLE_FACT_SECTIONS: &[&str] = &["事实", "约束", "依据", "决策记录", "关联"];
+/// Fixed sections of a `runbook` memory file.
+pub const MEMORY_RUNBOOK_SECTIONS: &[&str] = &[
+    "适用场景",
+    "前置条件",
+    "操作步骤",
+    "验证/验收",
+    "回滚",
+    "依据",
+];
+/// Fixed sections of a task description file.
+pub const TASK_SECTIONS: &[&str] = &[DEPENDENCY_SECTION, "目标", "任务拆解", "已加载知识"];
+/// Fixed sections of a plan file.
+pub const PLAN_SECTIONS: &[&str] = &[
+    DEPENDENCY_SECTION,
+    "目标",
+    "前置条件",
+    "步骤",
+    "验收标准",
+    "回滚/止损",
+    "风险与授权边界",
+    "Ref 复核记录",
+];
+/// Fixed sections of a reference registry file.
+pub const REFERENCE_SECTIONS: &[&str] = &["定位", "核验项", "入口与负责人"];
+
+/// Sections whose body may only be appended to, never replaced.
+pub const APPEND_ONLY_SECTIONS: &[&str] = &["决策记录", "已加载知识", "Ref 复核记录"];

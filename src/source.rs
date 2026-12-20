@@ -7,9 +7,9 @@ use std::{
 use anyhow::{Context, Result, bail};
 use policy_kernel::{
     constants::{
-        AGENTS_FILE, KIND_EXTERNAL_AUTHORITY, KIND_PLAN, KIND_ROUTE, KIND_RUNBOOK,
-        KIND_STABLE_FACT, KIND_TASK_EXPERIENCE, MEMORY_PREFIX, PLANS_PREFIX, REFERENCE_PREFIX,
-        TASKS_PREFIX,
+        AGENTS_FILE, DEPENDENCY_SECTION, KIND_EXTERNAL_AUTHORITY, KIND_PLAN, KIND_ROUTE,
+        KIND_RUNBOOK, KIND_STABLE_FACT, KIND_TASK_EXPERIENCE, MEMORY_PREFIX, PLANS_PREFIX,
+        REFERENCE_PREFIX, TASKS_PREFIX,
     },
     heading::{heading_path, markdown_headings},
     path::{is_markdown, normalize_reference_path, path_matches_ignore, relative_path},
@@ -419,13 +419,25 @@ pub(crate) fn parse_markdown_chunks(
     }
 
     for (index, heading) in headings.iter().enumerate() {
+        // Dependency declarations are machine-readable metadata, not
+        // knowledge content; they are resolved via `dependencies` in route
+        // output and must not compete with prose in retrieval.
+        if heading.level == 2 && heading.title == DEPENDENCY_SECTION {
+            continue;
+        }
         let next = headings.get(index + 1);
         let line_end = next
             .map_or(lines.len(), |next_heading| {
                 next_heading.line.saturating_sub(1)
             })
             .max(heading.line);
-        let body = lines[heading.line - 1..line_end].join("\n");
+        // Trim trailing blank lines so the chunk body (and its `content_hash`)
+        // matches `section::section_body` used by dependency fingerprints and
+        // `--expected-hash`.
+        let body = lines[heading.line - 1..line_end]
+            .join("\n")
+            .trim_end()
+            .to_owned();
         if body.trim().is_empty() {
             continue;
         }
@@ -655,6 +667,23 @@ mod tests {
         assert_eq!(child.heading_path, "Root > Child");
         assert_eq!(child.line_start, 3);
         assert_eq!(child.line_end, 4);
+    }
+
+    #[test]
+    fn dependency_section_is_not_indexed_and_bodies_are_trimmed() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("task.md");
+        fs::write(
+            &path,
+            "# T\n\n## 依赖\n\n- `L1:memory/a.md#事实` — 用途：x\n\n## 目标\n\n- 验证\n\n## 已加载知识\n",
+        )
+        .unwrap();
+        let chunks =
+            parse_markdown_chunks("demo", KIND_TASK_EXPERIENCE, "tasks/t/task.md", &path).unwrap();
+        assert!(chunks.iter().all(|chunk| chunk.title != DEPENDENCY_SECTION));
+        let goal = chunks.iter().find(|chunk| chunk.title == "目标").unwrap();
+        assert_eq!(goal.body, "## 目标\n\n- 验证");
+        assert_eq!(goal.body, goal.body.trim_end());
     }
 
     #[test]
