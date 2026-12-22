@@ -26,7 +26,7 @@ use crate::{
         BatchRemoveArgs, BatchUpdateArgs,
     },
     commands::{
-        index::rebuild_index,
+        index::maybe_rebuild_index,
         write::{emit_write_event, write_file},
     },
     config::{Config, require_workspace},
@@ -335,7 +335,7 @@ fn finish_batch(
         task,
     );
     write_file(&batch, content)?;
-    let outcome = rebuild_index(root, config, false)?;
+    let outcome = maybe_rebuild_index(root, config)?;
     let manifest = read_manifest(&root.join(&config.manifest_path))?;
     emit_write_event(
         event_log, "batch", workspace, "batch", relative, content, action,
@@ -349,7 +349,13 @@ fn finish_batch(
         Some(1),
     )?;
     print_output(&BatchOutput {
-        index_status: Some(outcome.status.to_owned()),
+        index_status: Some(
+            outcome
+                .as_ref()
+                .map(|o| o.status)
+                .unwrap_or("skipped")
+                .to_owned(),
+        ),
         notes,
         ..output
     })

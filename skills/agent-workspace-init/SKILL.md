@@ -58,7 +58,7 @@ description: 初始化 Agent workspace，建立知识分层、任务空间和 Me
 
 1. 确认 collection 根目录、workspace 名称、初始任务、环境、风险边界和允许的跨 workspace 关系；信息缺失时询问用户。
 2. 创建每个 workspace 的 `memory/`、`tasks/`、`plans/`、`reference/`、`scripts/`，以及初始任务的同名 `tasks/<task-name>/`、`scripts/<task-name>/`。
-3. 创建简短的 `AGENTS.md`，其中至少包含以下九个二级标题，表头逐字一致，不得改名或合并：
+3. 创建简短的 `AGENTS.md`（可参照本 skill 的 `templates/AGENTS.md.tmpl` 骨架起草后按实际裁剪；骨架只给结构与意图，细则与验收标准以本文件为准），其中至少包含以下九个二级标题，表头逐字一致，不得改名或合并：
 
    | 必需二级标题 | 内容要求 |
    |---|---|
@@ -365,7 +365,7 @@ memroute --root <collection-root> route "<task-summary>" --workspace <workspace>
 1. 九个必需二级标题全部存在且逐字一致：`## 概述`、`## 对象约束`、`## 行为指引`、`## 知识定位与存放规则`、`## 知识文件章节模板`、`## 知识分层与渐进式加载`、`## 知识维护与写入边界`、`## 小规模治理边界`、`## 工作范围`。写成“知识分层（L0--L3）”“MemRoute 使用”这类近似名都算缺失。
 2. `AGENTS.md` 只维护知识库规则/边界/检索方法，保持简短，不写路由、清单或摘要信息：全文不得出现 `## 知识导航`、`## 知识导航补充`、`## 导航`、`## MemRoute 检索与维护` 等承载路由表或命令清单的标题，也不得写入“主题 → 知识文件 → Ref 边界”之类的大段导航文本；不得点名具体 `memory/<topic>.md`、`tasks/<task>/task.md`（`batch.md`）、`plans/<scenario>/plan.md`、`reference/<ref>.md` 文件或列出其主题、摘要、结论、章节现状；不得写入任务/批次进度、成员或环境取值、索引/统计数字、可变命令参数全集。示例只能用占位名（`<topic>`、`<task-name>`、`<scenario>`、`<ref-name>`）。知识一律通过 `memroute route` 检索、为空时用 `memroute list` 列出。`## 行为指引` 只写“何时、如何检索”和硬规则，不写完整命令模板（命令用 `memroute --help` 或 `memroute list` 的结果为准）。
 3. `## 知识文件章节模板` 至少含：memory（stable_fact/runbook）、task、batch、plan、ref 的固定二级章节名，`## 依赖` 的写法与三级别（L1/L2/Ref）及 plan 禁止 `L2` 的规则，追加型章节清单（决策记录、已加载知识、Ref 复核记录、batch 记录行）。
-4. `## 知识维护与写入边界` 至少含：**受管知识文件（`memory/`、`tasks/`、`plans/`、`reference/`）的内容、依赖与删除一律经 `memroute create/update/delete/batch` 写入、不得用编辑器/脚本直接改**（含依赖只用 `--add-dep/--remove-dep`、检查只用 `plan check`/`audit`/`route`）、`memroute create/update/delete/batch` 的用途与受控章程（`--section`、`--expected-hash`、`--from-file/--stdin`）、`delete` 默认 `--dry-run` + `--yes` + 被指纹引用时 `--force`、`delete task` 默认只删 `task.md`（`--with-batch`/`--with-scripts` 显式删除）、`review` 只出候选需人工确认、写后 `index`/`plan check`/`audit --fingerprints`。
+4. `## 知识维护与写入边界` 至少含：**受管知识文件（`memory/`、`tasks/`、`plans/`、`reference/`）的内容、依赖与删除一律经 `memroute create/update/delete/batch` 写入、不得用编辑器/脚本直接改**（含依赖只用 `--add-dep/--remove-dep`、检查只用 `plan check`/`audit`/`route`）、`memroute create/update/delete/batch` 的用途与受控章程（`--section`、`--expected-hash`、`--from-file/--stdin`）、`delete` 默认 `--dry-run` + `--yes` + 被指纹引用时 `--force`、`delete task` 默认只删 `task.md`（`--with-batch`/`--with-scripts` 显式删除）、`review` 只出候选需人工确认、实体词（Appkey、Topic、脚本名）与查询同义词只通过 `memroute vocab add --kind entity|synonym <terms> --source <出处>` 维护（词典文件不得手工编辑）、写后 `index`/`plan check`/`audit --fingerprints`。
    `## 知识文件章节模板` 至少注明：`## 依赖` 只能经 `memroute update ... --add-dep/--remove-dep` 增删（`--pin` 冻结 `@sha256` 指纹），不得手写依赖行。
 5. `memory/` 每新增一个文件，运行 `index` 后用 `memroute list --workspace <workspace>` 确认该文件已被索引并可列出（或 `route` 能召回）；`audit` 报 `un_routed_memory_files` 属预期提示，不要求补导航行。
 

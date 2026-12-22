@@ -61,7 +61,8 @@ pub(crate) fn rebuild_index(root: &Path, config: &Config, force: bool) -> Result
         && existing_manifest.index_version == INDEX_VERSION
         && existing_manifest.sources == source_hashes
         && existing_manifest.dictionaries.as_ref() == Some(&dictionaries)
-        && index_path.exists()
+        && index_path.join("meta.json").is_file()
+        && !root.join(".memroute/index.building").exists()
     {
         return Ok(IndexOutcome {
             status: "current",
@@ -123,4 +124,19 @@ pub(crate) fn rebuild_index(root: &Path, config: &Config, force: bool) -> Result
         sources: sources.len(),
         chunks: chunks.len(),
     })
+}
+
+/// Rebuild the index unless the global `--no-index` switch is set.
+///
+/// Write commands use this so batch workflows can skip the per-write rebuild and
+/// run `memroute index` once afterwards. The returned status is `None` when the
+/// rebuild was skipped; callers report `index_status: "skipped"` in that case.
+pub(crate) fn maybe_rebuild_index(
+    root: &Path,
+    config: &Config,
+) -> Result<Option<IndexOutcome>> {
+    if crate::util::NO_INDEX.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(None);
+    }
+    Ok(Some(rebuild_index(root, config, false)?))
 }

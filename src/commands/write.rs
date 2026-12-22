@@ -23,7 +23,7 @@ use crate::{
         UpdateArgs, UpdateCommand,
     },
     commands::{
-        index::rebuild_index,
+        index::maybe_rebuild_index,
         plan::{check_plan_dependencies, delete_plan_state},
     },
     config::{Config, require_workspace},
@@ -393,7 +393,7 @@ pub(crate) fn create_command(
         }
     };
     let _ = path;
-    let outcome = rebuild_index(root, config, false)?;
+    let outcome = maybe_rebuild_index(root, config)?;
     let manifest = read_manifest(&root.join(&config.manifest_path))?;
     emit_write_event(
         event_log, "create", &workspace, &kind_name, &relative, &content, "create",
@@ -413,7 +413,13 @@ pub(crate) fn create_command(
         path: relative,
         sections: Vec::new(),
         content_hash: Some(content_hash(&content)),
-        index_status: Some(outcome.status.to_owned()),
+        index_status: Some(
+            outcome
+                .as_ref()
+                .map(|o| o.status)
+                .unwrap_or("skipped")
+                .to_owned(),
+        ),
         notes,
     })
 }
@@ -934,7 +940,7 @@ pub(crate) fn update_command(
     if outcome.content != fs::read_to_string(&path).unwrap_or_default() {
         write_file(&path, &outcome.content)?;
     }
-    let index_outcome = rebuild_index(root, config, false)?;
+    let index_outcome = maybe_rebuild_index(root, config)?;
     let manifest = read_manifest(&root.join(&config.manifest_path))?;
     emit_write_event(
         event_log,
@@ -960,7 +966,13 @@ pub(crate) fn update_command(
         path: relative,
         sections: outcome.sections,
         content_hash: Some(content_hash(&outcome.content)),
-        index_status: Some(index_outcome.status.to_owned()),
+        index_status: Some(
+            index_outcome
+                .as_ref()
+                .map(|o| o.status)
+                .unwrap_or("skipped")
+                .to_owned(),
+        ),
         notes: outcome.notes,
     })
 }
@@ -1123,7 +1135,7 @@ fn finish_delete(
     pinned: usize,
     mut notes: Vec<String>,
 ) -> Result<()> {
-    let index_outcome = rebuild_index(root, config, false)?;
+    let index_outcome = maybe_rebuild_index(root, config)?;
     let manifest = read_manifest(&root.join(&config.manifest_path))?;
     emit_write_event(event_log, "delete", workspace, kind, relative, "", "delete")?;
     emit_command_invocation(
@@ -1149,7 +1161,13 @@ fn finish_delete(
         targets,
         dependents,
         pinned_dependents: pinned,
-        index_status: Some(index_outcome.status.to_owned()),
+        index_status: Some(
+            index_outcome
+                .as_ref()
+                .map(|o| o.status)
+                .unwrap_or("skipped")
+                .to_owned(),
+        ),
         notes,
     })
 }

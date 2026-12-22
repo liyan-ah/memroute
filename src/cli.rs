@@ -36,6 +36,10 @@ pub(crate) struct Cli {
     #[arg(long, global = true)]
     pub(crate) json: bool,
 
+    /// Skip index rebuild after write commands; run `memroute index` once afterwards.
+    #[arg(long, global = true)]
+    pub(crate) no_index: bool,
+
     #[command(subcommand)]
     pub(crate) command: Command,
 }

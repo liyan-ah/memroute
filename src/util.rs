@@ -12,6 +12,10 @@ use sha2::{Digest, Sha256};
 /// Global JSON output switch; set once in `main` and read by `print_output`.
 pub(crate) static JSON_OUTPUT: AtomicBool = AtomicBool::new(false);
 
+/// Global switch: when set, write commands skip the per-write index rebuild and
+/// report `index_status: "skipped"`; run `memroute index` once afterwards.
+pub(crate) static NO_INDEX: AtomicBool = AtomicBool::new(false);
+
 pub(crate) fn value_fingerprint(value: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(value.as_bytes());

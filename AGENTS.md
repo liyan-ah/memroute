@@ -4,6 +4,10 @@
 
 This repository contains the portable `memroute` CLI and the `agent-workspace-init` skill. It must not contain any user's workspace knowledge, task records, generated indexes, credentials, private URLs, machine-specific paths, or organization-specific operating details.
 
+## Purpose
+
+MemRoute exists to give large language models the knowledge-management capabilities that its own conventions advocate: local, progressive retrieval over scoped knowledge (L0--L3), durable task records, feedback collection, and auditability. The CLI and skill in this repository are the reference implementation of those capabilities, so every change must keep the documented usage consistent with the shipping behavior.
+
 ## Repository Layout
 
 - `src/`: Rust implementation and unit tests.
@@ -28,8 +32,9 @@ This repository contains the portable `memroute` CLI and the `agent-workspace-in
 1. For behavior changes, update or add focused unit tests in the module that owns the behavior (`src/*.rs`); `src/main.rs` is only the CLI shell and dispatch.
 2. Follow the repository-owned `rustfmt.toml`; run `cargo fmt --check`, `cargo test`, and `cargo clippy --all-targets -- -D warnings` from this repository.
 3. Treat warnings as errors. The `Cargo.toml` `[lints]` table enables Clippy `all`, `pedantic`, `nursery`, and `cargo` lint groups; new suppressions require a short local justification. `cargo_common_metadata` remains temporarily allowed only until the repository owner sets the public `package.repository` URL.
-4. Before committing, scan tracked content for machine paths and sensitive data.
-5. Do not commit build output, `.memroute/`, or a caller's collection configuration and knowledge files.
+4. Treat unit tests and the Kani proofs in `policy_kernel` as the correctness gate for code changes: run `cargo kani --manifest-path policy_kernel/Cargo.toml` in addition to `cargo test`. Once both pass, re-check that every memroute usage described in `skills/agent-workspace-init/SKILL.md` and `templates/AGENTS.md.tmpl` (command names, flags, event schema, `feedback` contract) still matches the changed CLI; when it does not, update the skill in the same change set.
+5. Before committing, scan tracked content for machine paths and sensitive data.
+6. Do not commit build output, `.memroute/`, or a caller's collection configuration and knowledge files.
 
 ## Skill Maintenance
 
@@ -39,4 +44,4 @@ The skill must remain self-contained and portable. Its day-to-day command exampl
 memroute --root <collection-root> index
 ```
 
-Use `cargo run --manifest-path <memroute-repository>/Cargo.toml -- --root <collection-root> <command>` only for first installation or binary upgrades, and for developing, debugging, or validating source that is not installed. After source validation, use `cargo install --path <memroute-repository> --force` to update the `PATH` binary. When users run the command from `<collection-root>`, `--root <collection-root>` may be omitted. Keep the skill's governance guidance aligned with the CLI command names, event schema and feedback contract.
+Use `cargo run --manifest-path <memroute-repository>/Cargo.toml -- --root <collection-root> <command>` only for first installation or binary upgrades, and for developing, debugging, or validating source that is not installed. After source validation, use `cargo install --path <memroute-repository> --force` to update the `PATH` binary. When users run the command from `<collection-root>`, `--root <collection-root>` may be omitted. Keep the skill's governance guidance aligned with the CLI command names, event schema and feedback contract. This alignment is a mandatory post-change check: after code changes pass the unit tests and the Kani proofs in `policy_kernel`, verify that the skill's documented usage is still valid and land any skill fix in the same change set.

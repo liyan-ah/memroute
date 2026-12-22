@@ -325,6 +325,7 @@ mod tests {
             event_log: None,
             no_event_log: false,
             json: false,
+            no_index: false,
             command: Command::Index(IndexArgs { force: false }),
         };
 

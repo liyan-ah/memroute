@@ -21,6 +21,7 @@ use cli::{Cli, Command};
 fn main() -> Result<()> {
     let cli = Cli::parse();
     util::JSON_OUTPUT.store(cli.json, Ordering::Relaxed);
+    util::NO_INDEX.store(cli.no_index, Ordering::Relaxed);
     let root = config::canonical_or_original(cli.root.clone().unwrap_or(std::env::current_dir()?))?;
     let config = config::load_config(&root)?;
     let event_log = events::event_log_for_cli(&root, &cli);
