@@ -79,11 +79,12 @@ memroute --root "$COLLECTION_ROOT" \
   --json
 ```
 
-If the shell's current directory is the collection root, `--root` is optional:
+If the shell's current directory is the collection root or any subdirectory below it, `--root` is optional: the nearest `memroute.toml` is discovered upward, like git finding `.git`:
 
 ```bash
 cd "$COLLECTION_ROOT"
 memroute index
+memroute --root "$COLLECTION_ROOT" index  # explicit form
 ```
 
 Use the checked-out source only to install or upgrade the binary, or to develop, debug, or validate source changes before installation:

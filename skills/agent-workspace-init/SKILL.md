@@ -107,7 +107,7 @@ enabled = true
 memroute --root <collection-root> index
 ```
 
-若当前目录就是 `<collection-root>`，可以省略 `--root <collection-root>`：
+若在集合根目录或其任意子目录下执行，可省略 `--root <collection-root>`；memroute 会从当前目录向上查找最近的 `memroute.toml`：
 
 ```bash
 memroute index

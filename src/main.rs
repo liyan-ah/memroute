@@ -22,7 +22,18 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     util::JSON_OUTPUT.store(cli.json, Ordering::Relaxed);
     util::NO_INDEX.store(cli.no_index, Ordering::Relaxed);
-    let root = config::canonical_or_original(cli.root.clone().unwrap_or(std::env::current_dir()?))?;
+    let root = if let Some(root) = cli.root.clone() {
+        config::canonical_or_original(root)?
+    } else {
+        let start = std::env::current_dir()?;
+        config::discover_root(&start).ok_or_else(|| {
+            anyhow::anyhow!(
+                "no memroute.toml found in {} or any ancestor directory; \
+                 pass --root <collection-root>",
+                start.display()
+            )
+        })?
+    };
     let config = config::load_config(&root)?;
     let event_log = events::event_log_for_cli(&root, &cli);
 

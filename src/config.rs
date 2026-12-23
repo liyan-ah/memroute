@@ -81,6 +81,21 @@ pub(crate) fn canonical_or_original(path: PathBuf) -> Result<PathBuf> {
     Ok(fs::canonicalize(&path).unwrap_or(path))
 }
 
+/// Locate the collection root by walking up from `start` and returning the
+/// nearest ancestor directory that contains a `memroute.toml`. This mirrors
+/// git's discovery of `.git` from any subdirectory; a `--root` flag overrides it.
+pub(crate) fn discover_root(start: &Path) -> Option<PathBuf> {
+    let mut dir = fs::canonicalize(start).ok()?;
+    loop {
+        if dir.join(CONFIG_FILE).is_file() {
+            return Some(dir);
+        }
+        if !dir.pop() {
+            return None;
+        }
+    }
+}
+
 pub(crate) fn load_config(root: &Path) -> Result<Config> {
     let config_path = root.join(CONFIG_FILE);
     let raw = fs::read_to_string(&config_path)
@@ -140,4 +155,41 @@ pub(crate) fn split_workspace_path(config: &Config, requested: &str) -> (Option<
         }
     }
     (None, requested.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    /// Discovery walks up from a nested directory to the nearest `memroute.toml`.
+    #[test]
+    fn discover_root_finds_nearest_ancestor() {
+        let tmp = TempDir::new().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        fs::write(root.join(CONFIG_FILE), "").unwrap();
+        let nested = root.join("mke-1.32/tasks/hl-online-ingester");
+        fs::create_dir_all(&nested).unwrap();
+        assert_eq!(discover_root(&nested), Some(root));
+    }
+
+    /// A nested collection wins over an outer one, like a nested git repository.
+    #[test]
+    fn discover_root_nearest_match_wins() {
+        let tmp = TempDir::new().unwrap();
+        let outer = fs::canonicalize(tmp.path()).unwrap();
+        fs::write(outer.join(CONFIG_FILE), "").unwrap();
+        let inner = outer.join("team/collection");
+        fs::create_dir_all(&inner).unwrap();
+        fs::write(inner.join(CONFIG_FILE), "").unwrap();
+        assert_eq!(discover_root(&inner), Some(inner));
+    }
+
+    #[test]
+    fn discover_root_reports_none_without_any_config() {
+        let tmp = TempDir::new().unwrap();
+        let nested = tmp.path().join("a/b");
+        fs::create_dir_all(&nested).unwrap();
+        assert_eq!(discover_root(&nested), None);
+    }
 }

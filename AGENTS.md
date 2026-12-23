@@ -17,7 +17,7 @@ MemRoute exists to give large language models the knowledge-management capabilit
 
 ## Implementation Rules
 
-- Keep the CLI portable: accept collection locations through `--root`; when omitted, use the process working directory. Never add a machine-specific default path.
+- Keep the CLI portable: accept collection locations through `--root`; when omitted, discover the nearest `memroute.toml` upward from the process working directory. Never add a machine-specific default path.
 - Treat a collection's `memroute.toml`, `AGENTS.md`, `memory/`, and `tasks/` as user-owned input. Do not add real collection data to this repository.
 - Keep indexing local and rebuildable. `.memroute/`, including the default `.memroute/events.jsonl` event log, is derived data and must stay untracked.
 - Event logging is local and opt-out: commands write to `.memroute/events.jsonl` by default; `--event-log <path>` selects another local JSONL path and `--no-event-log` disables logging. A feedback command must use the same event log that produced the route `request_id`.
@@ -44,4 +44,4 @@ The skill must remain self-contained and portable. Its day-to-day command exampl
 memroute --root <collection-root> index
 ```
 
-Use `cargo run --manifest-path <memroute-repository>/Cargo.toml -- --root <collection-root> <command>` only for first installation or binary upgrades, and for developing, debugging, or validating source that is not installed. After source validation, use `cargo install --path <memroute-repository> --force` to update the `PATH` binary. When users run the command from `<collection-root>`, `--root <collection-root>` may be omitted. Keep the skill's governance guidance aligned with the CLI command names, event schema and feedback contract. This alignment is a mandatory post-change check: after code changes pass the unit tests and the Kani proofs in `policy_kernel`, verify that the skill's documented usage is still valid and land any skill fix in the same change set.
+Use `cargo run --manifest-path <memroute-repository>/Cargo.toml -- --root <collection-root> <command>` only for first installation or binary upgrades, and for developing, debugging, or validating source that is not installed. After source validation, use `cargo install --path <memroute-repository> --force` to update the `PATH` binary. When users run the command from `<collection-root>` or any subdirectory below it, `--root <collection-root>` may be omitted; the nearest ancestor `memroute.toml` is discovered. Keep the skill's governance guidance aligned with the CLI command names, event schema and feedback contract. This alignment is a mandatory post-change check: after code changes pass the unit tests and the Kani proofs in `policy_kernel`, verify that the skill's documented usage is still valid and land any skill fix in the same change set.

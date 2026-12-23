@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 )]
 pub(crate) struct Cli {
     /// Workspace collection root containing memroute.toml and named workspaces.
+    /// When omitted, the nearest memroute.toml is discovered upward from the
+    /// current directory.
     #[arg(long, global = true)]
     pub(crate) root: Option<PathBuf>,
 
