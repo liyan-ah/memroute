@@ -172,7 +172,11 @@ struct FeedbackCoverage {
 
 /// Route requests are attributed to a task through the opaque `task_id`
 /// recorded by `route --task-id <task>` (the task name fingerprint).
-fn feedback_coverage(event_log: Option<&EventLog>, workspace: &str, task: &str) -> FeedbackCoverage {
+fn feedback_coverage(
+    event_log: Option<&EventLog>,
+    workspace: &str,
+    task: &str,
+) -> FeedbackCoverage {
     let unavailable = FeedbackCoverage {
         available: false,
         route_requests: 0,

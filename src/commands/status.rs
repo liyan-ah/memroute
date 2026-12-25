@@ -17,8 +17,8 @@ use crate::{
     search::open_index,
     source::{collect_sources, source_hashes},
     util::{
-        VERSION, build_time, datetime_from_epoch, git_dirty, git_sha, print_output, version_line,
-        value_fingerprint,
+        VERSION, build_time, datetime_from_epoch, git_dirty, git_sha, print_output,
+        value_fingerprint, version_line,
     },
     vocab::Vocab,
 };
@@ -177,9 +177,7 @@ fn index_status(
 fn vocab_status(vocab: &Vocab, manifest: &Manifest) -> VocabStatus {
     let fingerprint = manifest.dictionaries.as_ref().map_or_else(
         || value_fingerprint(""),
-        |dictionaries| {
-            value_fingerprint(&serde_json::to_string(dictionaries).unwrap_or_default())
-        },
+        |dictionaries| value_fingerprint(&serde_json::to_string(dictionaries).unwrap_or_default()),
     );
     VocabStatus {
         entities: vocab.entities.len(),

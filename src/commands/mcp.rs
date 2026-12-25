@@ -107,17 +107,8 @@ fn handle_tool_call(
         .ok_or_else(|| RpcError::new(-32602, "missing tool name"))?;
     let empty = json!({});
     let arguments = params.get("arguments").unwrap_or(&empty);
-    let subcommand = build_args(name, arguments)?;
-
-    let mut command = std::process::Command::new(exe);
-    command.arg("--json");
-    if let Some(root) = root {
-        command.arg("--root").arg(root);
-    }
-    command.args(&subcommand);
-    let output = command
-        .output()
-        .map_err(|error| RpcError::new(-32000, format!("failed to run memroute: {error}")))?;
+    let (subcommand, stdin_body) = build_args(name, arguments)?;
+    let output = run_command(exe, root, &subcommand, stdin_body.as_deref())?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     if !output.status.success() {
@@ -137,12 +128,78 @@ fn handle_tool_call(
     let structured: Value =
         serde_json::from_str(stdout.trim()).unwrap_or_else(|_| json!({ "output": stdout.trim() }));
     Ok(json!({
-        "content": [{
-            "type": "text",
-            "text": serde_json::to_string_pretty(&structured).unwrap_or_default()
-        }],
+        "content": [{ "type": "text", "text": content_summary(name, &structured) }],
         "structuredContent": structured
     }))
+}
+
+/// Compact one-line summary for the tool `content` text; the full payload
+/// stays in `structuredContent`. Repeating a tool call then costs a summary
+/// instead of the whole pretty-printed JSON, while programmatic callers keep
+/// the complete structure.
+fn content_summary(name: &str, structured: &Value) -> String {
+    let mut parts = Vec::new();
+    for key in [
+        "l1_context",
+        "l2_context",
+        "refs",
+        "results",
+        "batches",
+        "candidates",
+        "promotion_candidates",
+        "gaps",
+        "dependencies",
+        "tools",
+    ] {
+        if let Some(Value::Array(items)) = structured.get(key) {
+            parts.push(format!("{key}={}", items.len()));
+        }
+    }
+    if let Some(output) = structured.get("output").and_then(Value::as_str) {
+        let trimmed = output.trim();
+        if !trimmed.is_empty() {
+            let brief: String = trimmed.chars().take(200).collect();
+            parts.push(format!("output={brief}"));
+        }
+    }
+    if let Some(prompt) = structured.get("prompt").and_then(Value::as_str) {
+        parts.push(format!("prompt_chars={}", prompt.chars().count()));
+    }
+    if parts.is_empty() {
+        return format!("memroute {name} completed; full payload in structuredContent");
+    }
+    format!("memroute {name}: {}", parts.join(", "))
+}
+
+/// Run one CLI invocation. When `stdin_body` is present it is fed to the
+/// child on stdin (the `update --stdin` path); otherwise stdin is nulled so
+/// a subprocess can never consume the server's own JSON-RPC stream.
+fn run_command(
+    exe: &Path,
+    root: Option<&PathBuf>,
+    args: &[String],
+    stdin_body: Option<&str>,
+) -> Result<std::process::Output, RpcError> {
+    let mut command = std::process::Command::new(exe);
+    command.arg("--json");
+    if let Some(root) = root {
+        command.arg("--root").arg(root);
+    }
+    command.args(args);
+    let run_error = |error: std::io::Error| RpcError::new(-32000, format!("failed to run memroute: {error}"));
+    if let Some(body) = stdin_body {
+        command.stdin(std::process::Stdio::piped());
+        command.stdout(std::process::Stdio::piped());
+        command.stderr(std::process::Stdio::piped());
+        let mut child = command.spawn().map_err(run_error)?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(body.as_bytes());
+        }
+        child.wait_with_output().map_err(run_error)
+    } else {
+        command.stdin(std::process::Stdio::null());
+        command.output().map_err(run_error)
+    }
 }
 
 fn push_optional(args: &mut Vec<String>, flag: &str, value: Option<&Value>) {
@@ -174,8 +231,43 @@ fn push_flag(args: &mut Vec<String>, flag: &str, value: Option<&Value>) {
     }
 }
 
-fn build_args(name: &str, arguments: &Value) -> Result<Vec<String>, RpcError> {
+fn push_positional(args: &mut Vec<String>, value: Option<&Value>) {
+    if let Some(text) = value.and_then(Value::as_str) {
+        args.push(text.to_owned());
+    }
+}
+
+fn push_positional_list(args: &mut Vec<String>, value: Option<&Value>) {
+    let Some(values) = value.and_then(Value::as_array) else {
+        return;
+    };
+    for value in values {
+        if let Some(text) = value.as_str() {
+            args.push(text.to_owned());
+        }
+    }
+}
+
+fn require_action(arguments: &Value, tool: &str, allowed: &str) -> Result<String, RpcError> {
+    arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| RpcError::new(-32602, format!("{tool} requires `action` ({allowed})")))
+}
+
+// `write` maps one op enum onto the CLI's many write subcommands; one readable
+// match beats fragmenting the dispatch across helpers.
+#[allow(clippy::too_many_lines)]
+// `write` maps one op enum onto the CLI's many write subcommands; one readable
+// match beats fragmenting the dispatch across helpers.
+#[allow(clippy::too_many_lines)]
+fn build_args(
+    name: &str,
+    arguments: &Value,
+) -> Result<(Vec<String>, Option<String>), RpcError> {
     let mut args = Vec::new();
+    let mut stdin_body: Option<String> = None;
     match name {
         "route" => {
             let query = arguments
@@ -240,6 +332,158 @@ fn build_args(name: &str, arguments: &Value) -> Result<Vec<String>, RpcError> {
             args.push("analyze".to_owned());
             push_optional(&mut args, "--workspace", arguments.get("workspace"));
         }
+        "write" => {
+            let op = arguments
+                .get("op")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    RpcError::new(
+                        -32602,
+                        "write requires `op` (create|update|delete|batch|index|vocab|plan|session)",
+                    )
+                })?;
+            match op {
+                "create" | "update" | "delete" | "batch" | "index" | "vocab" | "plan"
+                | "session" => {}
+                other => {
+                    return Err(RpcError::new(
+                        -32602,
+                        format!(
+                            "write: unknown op `{other}` (expected create|update|delete|batch|index|vocab|plan|session)"
+                        ),
+                    ));
+                }
+            }
+            args.push(op.to_owned());
+            match op {
+                "index" => push_flag(&mut args, "--force", arguments.get("force")),
+                "session" => {
+                    let action = require_action(arguments, "write session", "begin|end|list")?;
+                    args.push(action);
+                    push_optional(&mut args, "--workspace", arguments.get("workspace"));
+                    push_optional(&mut args, "--task", arguments.get("task"));
+                    push_optional(&mut args, "--session", arguments.get("session"));
+                }
+                "vocab" => {
+                    let action = require_action(
+                        arguments,
+                        "write vocab",
+                        "list|add|remove|stats|export|import",
+                    )?;
+                    args.push(action);
+                    push_optional(&mut args, "--kind", arguments.get("vocab_kind"));
+                    push_optional(&mut args, "--source", arguments.get("source"));
+                    push_optional(&mut args, "--workspace", arguments.get("workspace"));
+                    push_flag(&mut args, "--oneway", arguments.get("oneway"));
+                    push_positional_list(&mut args, arguments.get("terms"));
+                    push_positional(&mut args, arguments.get("path"));
+                }
+                "plan" => {
+                    let action = require_action(arguments, "write plan", "check|rebind")?;
+                    args.push(action);
+                    push_positional(&mut args, arguments.get("scenario"));
+                    push_optional(&mut args, "--workspace", arguments.get("workspace"));
+                    push_optional(&mut args, "--dep", arguments.get("dep"));
+                    push_optional(&mut args, "--to", arguments.get("to"));
+                    push_optional(&mut args, "--reason", arguments.get("reason"));
+                }
+                "create" | "update" | "delete" => {
+                    let kind = arguments.get("kind").and_then(Value::as_str).ok_or_else(|| {
+                        RpcError::new(
+                            -32602,
+                            format!("write {op} requires `kind` (memory|task|plan|ref)"),
+                        )
+                    })?;
+                    args.push(kind.to_owned());
+                    push_optional(&mut args, "--workspace", arguments.get("workspace"));
+                    push_optional(&mut args, "--topic", arguments.get("topic"));
+                    push_optional(&mut args, "--task", arguments.get("task"));
+                    push_optional(&mut args, "--scenario", arguments.get("scenario"));
+                    push_optional(&mut args, "--ref", arguments.get("name"));
+                    push_optional(&mut args, "--title", arguments.get("title"));
+                    push_optional(&mut args, "--scope", arguments.get("scope"));
+                    push_optional(&mut args, "--verified-at", arguments.get("verified_at"));
+                    push_repeated(&mut args, "--source", arguments.get("sources"));
+                    push_optional(&mut args, "--canonical", arguments.get("canonical"));
+                    if op == "update" {
+                        push_optional(&mut args, "--section", arguments.get("section"));
+                        push_flag(&mut args, "--replace", arguments.get("replace"));
+                        push_flag(&mut args, "--append", arguments.get("append"));
+                        push_flag(&mut args, "--create-section", arguments.get("create_section"));
+                        push_optional(&mut args, "--expected-hash", arguments.get("expected_hash"));
+                        push_optional(&mut args, "--from-file", arguments.get("from_file"));
+                        stdin_body =
+                            arguments.get("body").and_then(Value::as_str).map(str::to_owned);
+                        if stdin_body.is_some() {
+                            args.push("--stdin".to_owned());
+                        }
+                        push_repeated(&mut args, "--add-dep", arguments.get("add_dep"));
+                        push_repeated(&mut args, "--remove-dep", arguments.get("remove_dep"));
+                        push_repeated(&mut args, "--purpose", arguments.get("purpose"));
+                        push_flag(&mut args, "--pin", arguments.get("pin"));
+                        push_repeated(
+                            &mut args,
+                            "--append-knowledge",
+                            arguments.get("append_knowledge"),
+                        );
+                        push_optional(&mut args, "--location", arguments.get("location"));
+                        push_repeated(&mut args, "--check-item", arguments.get("check_items"));
+                    }
+                    if op == "create" {
+                        push_optional(&mut args, "--kind", arguments.get("memory_kind"));
+                        push_optional(&mut args, "--review-source", arguments.get("review_source"));
+                        push_optional(&mut args, "--goal", arguments.get("goal"));
+                        push_optional(&mut args, "--risk", arguments.get("risk"));
+                        push_optional(&mut args, "--location", arguments.get("location"));
+                        push_optional(&mut args, "--owner", arguments.get("owner"));
+                        push_repeated(&mut args, "--check-item", arguments.get("check_items"));
+                        push_flag(&mut args, "--with-batch", arguments.get("with_batch"));
+                    }
+                    if op == "delete" {
+                        push_optional(&mut args, "--section", arguments.get("section"));
+                        push_flag(&mut args, "--dry-run", arguments.get("dry_run"));
+                        push_flag(&mut args, "--yes", arguments.get("yes"));
+                        push_flag(&mut args, "--force", arguments.get("force"));
+                        push_flag(&mut args, "--with-batch", arguments.get("with_batch"));
+                        push_flag(&mut args, "--with-scripts", arguments.get("with_scripts"));
+                    }
+                }
+                "batch" => {
+                    let action = require_action(
+                        arguments,
+                        "write batch",
+                        "add|finish|update|append|list|remove",
+                    )?;
+                    args.push(action);
+                    push_optional(&mut args, "--workspace", arguments.get("workspace"));
+                    push_optional(&mut args, "--task", arguments.get("task"));
+                    push_optional(&mut args, "--batch", arguments.get("batch"));
+                    push_optional(&mut args, "--title", arguments.get("title"));
+                    push_optional(&mut args, "--step", arguments.get("step"));
+                    push_optional(&mut args, "--started", arguments.get("started"));
+                    push_optional(&mut args, "--ended", arguments.get("ended"));
+                    push_optional(&mut args, "--result", arguments.get("result"));
+                    push_optional(&mut args, "--note", arguments.get("note"));
+                    push_optional(&mut args, "--request-id", arguments.get("request_id"));
+                    push_optional(&mut args, "--outcome", arguments.get("outcome"));
+                    push_flag(&mut args, "--yes", arguments.get("yes"));
+                }
+                _ => {}
+            }
+        }
+        "review" => {
+            args.push("review".to_owned());
+            push_optional(&mut args, "--workspace", arguments.get("workspace"));
+            push_optional(&mut args, "--task", arguments.get("task"));
+        }
+        "impact" => {
+            args.push("impact".to_owned());
+            push_positional(&mut args, arguments.get("path"));
+        }
+        "gaps" => {
+            args.push("gaps".to_owned());
+            push_optional(&mut args, "--workspace", arguments.get("workspace"));
+        }
         other => {
             return Err(RpcError::new(
                 -32602,
@@ -247,7 +491,7 @@ fn build_args(name: &str, arguments: &Value) -> Result<Vec<String>, RpcError> {
             ));
         }
     }
-    Ok(args)
+    Ok((args, stdin_body))
 }
 
 fn tool(name: &str, description: &str, input_schema: &Value) -> Value {
@@ -383,6 +627,103 @@ fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "workspace": string_property("Restrict to one workspace")
                 }
+            }),
+        ),
+        tool(
+            "review",
+            "Suggest reusable conclusions from a task record; never edits files.",
+            &json!({
+                "type": "object",
+                "properties": {
+                    "workspace": string_property("Workspace name"),
+                    "task": string_property("Task name")
+                },
+                "required": ["workspace", "task"]
+            }),
+        ),
+        tool(
+            "impact",
+            "Show indexed chunks and dependent plans/tasks affected by a source path.",
+            &json!({
+                "type": "object",
+                "properties": {
+                    "path": string_property("Relative source path, optionally <workspace>-prefixed")
+                },
+                "required": ["path"]
+            }),
+        ),
+        tool(
+            "gaps",
+            "Summarize needs-ref feedback into knowledge gaps for a workspace.",
+            &json!({
+                "type": "object",
+                "properties": {
+                    "workspace": string_property("Restrict to one workspace")
+                }
+            }),
+        ),
+        tool(
+            "write",
+            "Write operations behind one entry point. `op` selects create|update|delete|batch|index|vocab|plan|session; the other properties apply per op (see each description). Knowledge writes stay governed: update replace requires expected_hash; delete requires an explicit `dry_run` (preview dependents) or `yes` (execute).",
+            &json!({
+                "type": "object",
+                "properties": {
+                    "op": { "type": "string", "enum": ["create", "update", "delete", "batch", "index", "vocab", "plan", "session"] },
+                    "kind": string_property("create/update/delete only: memory|task|plan|ref"),
+                    "action": string_property("batch: add|finish|update|append|list|remove; vocab: list|add|remove|stats|export|import; plan: check|rebind; session: begin|end|list"),
+                    "workspace": string_property("Target workspace"),
+                    "topic": string_property("memory topic"),
+                    "task": string_property("Task name"),
+                    "scenario": string_property("Plan scenario"),
+                    "name": string_property("Reference name (passed as --ref)"),
+                    "section": string_property("Section title (update/delete)"),
+                    "replace": { "type": "boolean", "description": "update: replace the section body (requires expected_hash)" },
+                    "append": { "type": "boolean", "description": "update: append to an append-only section" },
+                    "create_section": { "type": "boolean", "description": "update: create the section when absent" },
+                    "expected_hash": string_property("update: content_hash of the current section body"),
+                    "from_file": string_property("update: read the section body from this path"),
+                    "body": string_property("update: section body text, sent via stdin (conflicts with from_file)"),
+                    "add_dep": string_array_property("update: dependency declarations to add"),
+                    "remove_dep": string_array_property("update: dependency targets to remove"),
+                    "purpose": string_array_property("update: purpose text paired with add_dep entries"),
+                    "pin": { "type": "boolean", "description": "update: pin added dependencies with @sha256 fingerprints" },
+                    "append_knowledge": string_array_property("update task: lines appended to 已加载知识"),
+                    "location": string_property("create/update ref: external address"),
+                    "check_items": string_array_property("create/update ref: 核验项 entries"),
+                    "title": string_property("Document or batch title"),
+                    "scope": string_property("Header 适用范围"),
+                    "verified_at": string_property("Header 最近核验时间 (YYYY-MM-DD)"),
+                    "sources": string_array_property("Header 权威来源 URLs"),
+                    "canonical": string_property("Header canonical reference"),
+                    "memory_kind": string_property("create memory only: stable_fact|runbook"),
+                    "review_source": string_property("create memory only: tasks/<task>/task.md#章节 of the confirmed review candidate"),
+                    "goal": string_property("create task/plan: initial 目标 body"),
+                    "risk": string_property("create task only: low|normal|high"),
+                    "owner": string_property("create ref only: owner/team"),
+                    "with_batch": { "type": "boolean", "description": "create task: also create batch.md and start batch 1" },
+                    "with_scripts": { "type": "boolean", "description": "delete task: also delete scripts/<task>/" },
+                    "dry_run": { "type": "boolean", "description": "delete: preview dependents (no changes; delete requires this or `yes`)" },
+                    "yes": { "type": "boolean", "description": "delete/batch remove: execute (delete without dry_run requires this)" },
+                    "force": { "type": "boolean", "description": "delete: override @sha256 dependents; index: rebuild unconditionally" },
+                    "vocab_kind": string_property("vocab only: entity|synonym"),
+                    "source": string_property("vocab add: provenance note"),
+                    "oneway": { "type": "boolean", "description": "vocab add: only the a -> b synonym direction" },
+                    "terms": string_array_property("vocab add/remove: one entity term or `a b` for a synonym pair"),
+                    "path": string_property("vocab export/import: target file path"),
+                    "batch": { "type": "integer", "description": "batch: batch number" },
+                    "step": string_property("batch: step name or number"),
+                    "started": string_property("batch add: start time (default now)"),
+                    "ended": string_property("batch finish: end time (default now)"),
+                    "result": string_property("batch finish/update: 推进结果"),
+                    "note": string_property("batch append: record line"),
+                    "request_id": string_property("batch append: route request id used in the record"),
+                    "outcome": { "type": "string", "enum": ["used", "background", "rejected", "needs-ref", "blocked"] },
+                    "dep": string_property("plan rebind: dependency selector (target or 1-based index)"),
+                    "to": string_property("plan rebind: new dependency target"),
+                    "reason": string_property("plan rebind: change reason"),
+                    "session": string_property("session end: session id")
+                },
+                "required": ["op"]
             }),
         ),
     ]

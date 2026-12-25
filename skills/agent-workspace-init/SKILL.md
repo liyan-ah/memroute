@@ -131,11 +131,11 @@ cargo install --path <memroute-repository> --force
 - `memroute finish-task --workspace <ws> --task <t> --json`：任务收口报告（未关闭批次、review 候选、feedback 覆盖率）。
 - `memroute prompt --workspace <ws> --task <t>`：输出可直接注入 Agent system prompt 的片段（L0 规则 + 目标 + 依赖 + 已加载知识 + 操作规则）。
 - `memroute route ... --excerpt none`：导航模式，仅返回路径/标题/行号/指纹，不返回 excerpt，节省上下文 token；route 输出中的 `recall` 字段给出实体/词条覆盖率，低于 100% 时用 `list` 兜底。
-- `memroute mcp`：以 stdio JSON-RPC 运行 MCP server；Agent 框架将其作为常驻子进程启动并调用 `route`/`list`/`status`/`task-context`/`finish-task`/`prompt`/`feedback`/`audit`/`analyze` 等工具。MCP 是 CLI 的附加入口，不替代 CLI。
+- `memroute mcp`：以 stdio JSON-RPC 运行 MCP server，是**优先的 Agent 使用方式**；工具面覆盖全部 CLI 能力（12 个读/反馈工具 + 1 个 `write` 工具），详见下段。CLI 仍可用于脚本与自动化。
 - `memroute session begin --workspace <ws> --task <t>` / `session end --session <id>` / `session list`：管理任务会话；`route --session <id>` 记录请求，`feedback --session <id> --outcome <outcome>` 一次回填会话内所有未反馈的路由。
 - `memroute gaps [--workspace <ws>]`：汇总 `needs-ref` 反馈为知识缺口，便于定向补充 Ref 或已确认知识。
 
-**推荐以 MCP server 方式供 Agent 使用**：把 memroute 注册到 Agent 框架的 MCP 配置，作为工具调用入口；本 skill 继续承担治理层（何时检索、如何判定 outcome、高风险核验、任务收口），两者互补。注册方式（stdio；`--root` 是全局参数，须置于 `mcp` 之前；框架通常需要绝对路径或可用的 `PATH` 解析）：
+**优先以 MCP 使用 memroute**：把 memroute 注册到 Agent 框架的 MCP 配置（stdio；`--root` 是全局参数，须置于 `mcp` 之前；框架通常需要绝对路径或可用的 `PATH` 解析）：
 
 ```json
 {
@@ -145,7 +145,7 @@ cargo install --path <memroute-repository> --force
 }
 ```
 
-工具自动发现、参数受 schema 约束、失败返回结构化诊断，且工具面与 CLI 同源、不会漂移。`feedback` 依赖本地事件日志，保持默认开启（`--event-log off` 会禁用 feedback）。
+MCP 工具面覆盖全部 CLI 能力：12 个读/反馈工具（`route`、`list`、`status`、`task-context`、`finish-task`、`prompt`、`feedback`、`audit`、`analyze`、`review`、`impact`、`gaps`）+ 1 个 `write` 工具（`op`: `create`|`update`|`delete`|`batch`|`index`|`vocab`|`plan`|`session`）。工具自动发现、参数受 schema 约束、失败返回结构化诊断；成功响应带摘要 `content` 与全量 `structuredContent`；工具面与 CLI 同源、不会漂移。写操作同样受治理（`update --replace` 需 `expected_hash`，`delete` 需显式 `dry_run` 或 `yes`）。本 skill 继续承担治理层（何时检索、如何判定 outcome、高风险核验、任务收口）。`feedback` 依赖本地事件日志，保持默认开启（`--event-log off` 会禁用 feedback）。
 
 知识写法建议：每个章节尽量自包含（一个段落能独立说明一个事实或步骤），避免跨章节的长指代；这样标题级 excerpt 与 `--excerpt none` 导航后回读原文都能获得完整语义。
 

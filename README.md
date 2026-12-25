@@ -19,7 +19,7 @@
 - [Collection layout](#collection-layout)
 - [Configuration](#configuration)
 - [Commands](#commands)
-- [MCP server](#mcp-server)
+- [MCP server (preferred entry point)](#mcp-server-preferred-entry-point)
 - [Agent Skill](#agent-skill)
 - [Safety and privacy](#safety-and-privacy)
 - [Development](#development)
@@ -193,7 +193,7 @@ All commands accept `--root <collection-root>`. JSON output is intended for agen
 | `task-context --workspace <name> --task <name>` | Assemble one-call context for a task: goal, resolved dependencies, loaded knowledge, batches. |
 | `finish-task --workspace <name> --task <name>` | Task closeout report: open batches, promotion candidates, feedback coverage. |
 | `prompt --workspace <name> --task <name>` | Print a prompt fragment (L0 rules, goal, dependencies, loaded knowledge, operating rules) for injecting into an agent session. |
-| `mcp` | Run a stdio MCP server so agent frameworks can call memroute as tools. |
+| `mcp` | Run the stdio MCP server, the preferred agent entry point; its 13 tools mirror the whole CLI (writes via the `write` tool). |
 | `session begin/end/list` | Manage agent task sessions; `route --session` records requests, `feedback --session --outcome` closes them out, `session end` reports coverage. |
 | `gaps [--workspace <name>]` | Summarize `needs-ref` feedback as knowledge gaps to fill. |
 | `feedback --request-id <id> --chunk <ref>... --outcome <outcome>` | Record how routed candidates were used; requires the local event log. |
@@ -302,9 +302,19 @@ memroute --root "$COLLECTION_ROOT" analyze --workspace platform --json
 
 `analyze` reads the local event log only and emits `data_quality`, `metrics`, and `conclusion`. Focus on `data_quality.malformed_line_count`, `feedback_route_coverage_percent`, `used_candidate_rate_among_judged_percent`, and `conclusion`. When the conclusion is `insufficient_data`, `early_signal`, `insufficient_discrimination`, or `needs_attention`, keep recording `background`, `rejected`, or `needs-ref` feedback and fix log integrity or high-risk Ref coverage before treating the result as effective.
 
-## MCP server
+## MCP server (preferred entry point)
 
-`memroute mcp` runs a stdio MCP (Model Context Protocol) server. The agent framework starts it once as a long-lived child process and speaks newline-delimited JSON-RPC 2.0 with it; it is not a system daemon and exposes no network port. Tools mirror the CLI (`route`, `list`, `status`, `task-context`, `finish-task`, `prompt`, `feedback`, `audit`, `analyze`) and each call is dispatched to a `memroute --json <subcommand>` subprocess, so the governance rules and the CLI stay the single source of truth.
+`memroute mcp` runs a stdio MCP (Model Context Protocol) server and is the **preferred way to use memroute**: the agent calls tools instead of assembling shell commands. The framework starts it once as a long-lived child process and speaks newline-delimited JSON-RPC 2.0 with it; it is not a system daemon and exposes no network port. Every tool call is dispatched to a `memroute --json <subcommand>` subprocess, so the tool surface and the CLI stay the single source of truth.
+
+The surface mirrors the whole CLI in 13 tools:
+
+| Group | Tools |
+|---|---|
+| Retrieval and context | `route`, `list`, `status`, `task-context`, `finish-task`, `prompt` |
+| Feedback and governance | `feedback`, `audit`, `analyze`, `review`, `impact`, `gaps` |
+| Writes | `write` — one entry point whose `op` selects `create`, `update`, `delete`, `batch`, `index`, `vocab`, `plan`, `session`; all other properties apply per op |
+
+`write` keeps the CLI's governance: `update --replace` requires `expected_hash`, and `delete` requires an explicit `dry_run` (preview dependents) or `yes` (execute). Successful responses carry a one-line `content` summary plus the full payload in `structuredContent`, so repeated tool calls stay cheap while programmatic callers keep complete JSON.
 
 ### Registering with an agent framework
 
@@ -325,11 +335,11 @@ Install the CLI first (`cargo install --path "$MEMROUTE_REPOSITORY"`), then regi
 - `--root` is a global option and must precede `mcp`; it is forwarded to every tool call so the server always targets the intended collection.
 - After saving the configuration, reload or restart the agent framework; the server connects automatically and its tools appear in the agent's tool list.
 
-### Recommended use
+### Relationship to the CLI and the Skill
 
-Registering memroute as an MCP server is the recommended way for agents to call it: tools are discovered automatically, parameters are constrained by input schemas, failures return structured diagnostics, and the tool surface cannot drift from the CLI because it *is* the CLI. The Skill remains the governance layer for *when* and *how* to use the tools (task start, high-risk verification, the feedback contract, and task closeout); see [Agent Skill](#agent-skill).
+The CLI remains the scriptable, automation-friendly entry point; the MCP tools are the same commands with schema-constrained parameters and structured diagnostics, so there is nothing to keep in sync by hand. The Skill remains the governance layer for *when* and *how* to use the tools (task start, high-risk verification, the feedback contract, and task closeout); see [Agent Skill](#agent-skill).
 
-`feedback` requires the local event log. Keep event logging enabled (the default `.memroute/events.jsonl`) so route `request_id` values can be fed back; starting the server with `--event-log off` disables feedback. The MCP surface is an additional entry point alongside the CLI; it does not replace shell usage.
+`feedback` requires the local event log. Keep event logging enabled (the default `.memroute/events.jsonl`) so route `request_id` values can be fed back; starting the server with `--event-log off` disables feedback.
 
 ## Agent Skill
 

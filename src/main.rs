@@ -1,3 +1,8 @@
+// The MCP `write` tool schema carries every write parameter in one JSON
+// object; serde_json's `json!` macro needs a deeper expansion budget than the
+// default 128 for that literal.
+#![recursion_limit = "256"]
+
 mod cli;
 mod commands;
 mod config;

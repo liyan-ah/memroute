@@ -25,8 +25,8 @@ MemRoute exists to give large language models the knowledge-management capabilit
 - `feedback` is append-only caller input: validate each `chunk_id` against the route request before recording `used`, `background`, `rejected` or `needs-l3`; use `blocked` with no chunk ID when execution is stopped for missing authority or another safety boundary.
 - Never add passwords, tokens, cookies, private keys, personal data, private hostnames, internal URLs, or full sensitive request payloads.
 - Prefer generic examples such as `example.com`, `<collection-root>`, and `<memroute-repository>`.
-- The `mcp` subcommand is a thin stdio adapter over the CLI: every tool call dispatches `memroute --json <subcommand>` through the same binary. Do not duplicate CLI logic in `src/commands/mcp.rs`, and keep tool parameters aligned with the flags the target subcommand actually accepts; a schema parameter the CLI does not support is a defect.
-- Recommend MCP registration as the agent-facing entry point (see README "MCP server"): it provides automatic tool discovery, schema-constrained parameters, and structured diagnostics. The skill remains the governance layer for workflows and judgment rules.
+- The `mcp` subcommand is a thin stdio adapter over the CLI: every tool call dispatches `memroute --json <subcommand>` through the same binary. The surface covers the whole CLI: twelve read/feedback tools plus one `write` tool whose `op` enum selects the write subcommands (create, update, delete, batch, index, vocab, plan, session). Do not duplicate CLI logic in `src/commands/mcp.rs`, and keep tool parameters aligned with the flags the target subcommand actually accepts; a schema parameter the CLI does not support is a defect.
+- MCP is the preferred agent-facing entry point (see README "MCP server"): automatic tool discovery, schema-constrained parameters, structured diagnostics, and full CLI coverage. The skill remains the governance layer for workflows and judgment rules.
 - Preserve the L0--L3 workflow: routing output is evidence selection, not a replacement for reading source sections or verifying L3 authorities.
 
 ## Change and Verification Workflow
@@ -41,7 +41,7 @@ MemRoute exists to give large language models the knowledge-management capabilit
 
 ## Agent Integration
 
-Agents should reach MemRoute as an MCP server registered in the agent framework (stdio, `memroute mcp`; see README "MCP server" for configuration and the recommendation). The MCP surface is a thin adapter over the CLI, so it inherits the CLI's governance rules and cannot drift from command behavior. The `agent-workspace-init` skill is the governance layer: it defines when to route, when to verify Ref authorities, how to judge feedback outcomes, and how to close out tasks. The README remains the complete command reference. Keep the layers aligned in the same change set: CLI behavior, MCP tool surface, skill workflows, and README documentation.
+Agents should reach MemRoute through the MCP server registered in the agent framework (stdio, `memroute mcp`; see README "MCP server" for configuration). MCP is the preferred entry point; the 13 tools mirror the whole CLI (reads and feedback directly, writes via the `write` tool), so the agent rarely needs shell access for retrieval or knowledge writes. The MCP surface is a thin adapter over the CLI, so it inherits the CLI's governance rules and cannot drift from command behavior. The `agent-workspace-init` skill is the governance layer: it defines when to route, when to verify Ref authorities, how to judge feedback outcomes, and how to close out tasks. The CLI remains the scriptable entry point, and the README the complete command reference. Keep the layers aligned in the same change set: CLI behavior, MCP tool surface, skill workflows, and README documentation.
 
 ## Skill Maintenance
 
