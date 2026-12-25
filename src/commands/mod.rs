@@ -1,12 +1,17 @@
+pub(crate) mod agent;
 pub(crate) mod analyze;
 pub(crate) mod audit;
 pub(crate) mod batch;
 pub(crate) mod feedback;
+pub(crate) mod gaps;
 pub(crate) mod impact;
 pub(crate) mod index;
 pub(crate) mod list;
+pub(crate) mod mcp;
 pub(crate) mod plan;
 pub(crate) mod review;
 pub(crate) mod route;
+pub(crate) mod session;
+pub(crate) mod status;
 pub(crate) mod vocab;
 pub(crate) mod write;

@@ -2,6 +2,7 @@ mod cli;
 mod commands;
 mod config;
 mod dependency;
+mod error;
 mod events;
 mod manifest;
 mod search;
@@ -18,10 +19,17 @@ use clap::Parser;
 
 use cli::{Cli, Command};
 
-fn main() -> Result<()> {
+fn main() {
     let cli = Cli::parse();
     util::JSON_OUTPUT.store(cli.json, Ordering::Relaxed);
     util::NO_INDEX.store(cli.no_index, Ordering::Relaxed);
+    if let Err(error) = run(cli) {
+        error::report(&error);
+        std::process::exit(1);
+    }
+}
+
+fn run(cli: Cli) -> Result<()> {
     let root = if let Some(root) = cli.root.clone() {
         config::canonical_or_original(root)?
     } else {
@@ -56,7 +64,28 @@ fn main() -> Result<()> {
         Command::Impact(args) => {
             commands::impact::impact_command(&root, &config, args, event_log.as_ref())
         }
-        Command::Feedback(args) => commands::feedback::feedback_command(args, event_log.as_ref()),
+        Command::Status(args) => {
+            commands::status::status_command(&root, &config, &args, event_log.as_ref())
+        }
+        Command::TaskContext(args) => {
+            commands::agent::task_context_command(&root, &config, &args, event_log.as_ref())
+        }
+        Command::FinishTask(args) => {
+            commands::agent::finish_task_command(&root, &config, &args, event_log.as_ref())
+        }
+        Command::Prompt(args) => {
+            commands::agent::prompt_command(&root, &config, &args, event_log.as_ref())
+        }
+        Command::Mcp(args) => commands::mcp::mcp_command(args, cli.root.as_ref()),
+        Command::Session(args) => {
+            commands::session::session_command(&root, &config, args, event_log.as_ref())
+        }
+        Command::Gaps(args) => {
+            commands::gaps::gaps_command(&root, &config, &args, event_log.as_ref())
+        }
+        Command::Feedback(args) => {
+            commands::feedback::feedback_command(&root, args, event_log.as_ref())
+        }
         Command::Analyze(args) => {
             commands::analyze::analyze_command(&config, &args, event_log.as_ref())
         }

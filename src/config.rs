@@ -20,6 +20,9 @@ pub(crate) const EVENT_LOG_PATH: &str = ".memroute/events.jsonl";
 /// whole index tree, so entries stored inside it would be destroyed.
 pub(crate) const VOCAB_DIR: &str = ".memroute/vocab";
 
+/// Agent task sessions (`.memroute/sessions/<id>.json`).
+pub(crate) const SESSIONS_DIR: &str = ".memroute/sessions";
+
 pub(crate) const PREFERD_MEMORY_COUNT: usize = 30;
 
 #[derive(Debug, Deserialize)]

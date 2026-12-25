@@ -83,25 +83,65 @@ pub fn markdown_sections(lines: &[&str]) -> Vec<Section> {
         .collect()
 }
 
+/// Structured lookup failure: `section_ambiguous` or `section_not_found`.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct SectionLookupError {
+    pub code: &'static str,
+    pub message: String,
+    pub available: Vec<String>,
+}
+
+impl std::fmt::Display for SectionLookupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+impl std::error::Error for SectionLookupError {}
+
 /// Find the unique section matching a selector.
 ///
 /// A selector matches a section when it equals the section title or the full
-/// ` > `-joined heading path. Returns `Err` with the candidate titles when zero
-/// or several sections match.
+/// ` > `-joined heading path. A `title@<line>` suffix addresses the section by
+/// its one-based heading line, which disambiguates duplicate titles. Returns
+/// `Err` with the candidate titles when zero or several sections match.
 ///
 /// # Errors
 ///
 /// Returns a message when no section matches or the selector is ambiguous.
-pub fn find_section<'a>(sections: &'a [Section], selector: &str) -> Result<&'a Section, String> {
+pub fn find_section<'a>(
+    sections: &'a [Section],
+    selector: &str,
+) -> Result<&'a Section, SectionLookupError> {
     let selector = selector.trim();
+    let (title_selector, line) = split_line_address(selector);
+    if let Some(line) = line {
+        let matches = sections
+            .iter()
+            .filter(|section| section.line == line)
+            .collect::<Vec<_>>();
+        return match matches.as_slice() {
+            [only] => Ok(only),
+            [] => Err(SectionLookupError {
+                code: "section_not_found",
+                message: format!("no section starts at line {line}"),
+                available: available_titles(sections),
+            }),
+            _ => Err(SectionLookupError {
+                code: "section_ambiguous",
+                message: format!("line {line} matches several sections"),
+                available: available_titles(sections),
+            }),
+        };
+    }
     let exact_path = sections
         .iter()
-        .filter(|section| section.heading_path == selector)
+        .filter(|section| section.heading_path == title_selector)
         .collect::<Vec<_>>();
     let matches = if exact_path.is_empty() {
         sections
             .iter()
-            .filter(|section| section.title == selector)
+            .filter(|section| section.title == title_selector)
             .collect::<Vec<_>>()
     } else {
         exact_path
@@ -115,20 +155,40 @@ pub fn find_section<'a>(sections: &'a [Section], selector: &str) -> Result<&'a S
         .collect::<Vec<_>>();
     match matches.as_slice() {
         [only] => Ok(only),
-        [] => {
-            let available = sections
+        [] => Err(SectionLookupError {
+            code: "section_not_found",
+            message: format!("no section matches `{title_selector}`"),
+            available: available_titles(sections),
+        }),
+        _ => Err(SectionLookupError {
+            code: "section_ambiguous",
+            message: format!("selector `{title_selector}` is ambiguous; use the full heading path"),
+            available: matches
                 .iter()
-                .filter(|section| section.level <= 2)
-                .map(|section| section.title.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            Err(format!(
-                "no section matches `{selector}`; available: {available}"
-            ))
-        }
-        _ => Err(format!(
-            "selector `{selector}` is ambiguous; use the full heading path"
-        )),
+                .map(|section| section.title.clone())
+                .collect(),
+        }),
+    }
+}
+
+/// Comma-separated titles of sections at or above level two, for error hints.
+fn available_titles(sections: &[Section]) -> Vec<String> {
+    sections
+        .iter()
+        .filter(|section| section.level <= 2)
+        .map(|section| section.title.clone())
+        .collect()
+}
+
+/// Split a `title@<line>` selector; the `@` suffix is only a line address when
+/// it parses as a number, so titles that legitimately contain `@` stay intact.
+fn split_line_address(selector: &str) -> (&str, Option<usize>) {
+    match selector.split_once('@') {
+        Some((title, suffix)) => suffix
+            .trim()
+            .parse::<usize>()
+            .map_or((selector, None), |line| (title.trim(), Some(line))),
+        None => (selector, None),
     }
 }
 
@@ -183,5 +243,22 @@ mod tests {
         let lines = ["# T", "## 记录", "x", "## 记录", "y"];
         let sections = markdown_sections(&lines);
         assert!(find_section(&sections, "记录").is_err());
+    }
+
+    #[test]
+    fn find_section_addresses_duplicate_titles_by_line_suffix() {
+        let lines = ["# T", "## 记录", "x", "## 记录", "y"];
+        let sections = markdown_sections(&lines);
+        assert!(find_section(&sections, "记录").is_err());
+        assert_eq!(find_section(&sections, "记录@2").unwrap().line, 2);
+        assert_eq!(find_section(&sections, "记录@4").unwrap().line, 4);
+        assert!(find_section(&sections, "记录@9").is_err());
+    }
+
+    #[test]
+    fn at_suffix_is_only_a_line_address_when_numeric() {
+        let lines = ["# T", "## a@b", "x"];
+        let sections = markdown_sections(&lines);
+        assert_eq!(find_section(&sections, "a@b").unwrap().line, 2);
     }
 }

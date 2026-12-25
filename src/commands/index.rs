@@ -131,10 +131,7 @@ pub(crate) fn rebuild_index(root: &Path, config: &Config, force: bool) -> Result
 /// Write commands use this so batch workflows can skip the per-write rebuild and
 /// run `memroute index` once afterwards. The returned status is `None` when the
 /// rebuild was skipped; callers report `index_status: "skipped"` in that case.
-pub(crate) fn maybe_rebuild_index(
-    root: &Path,
-    config: &Config,
-) -> Result<Option<IndexOutcome>> {
+pub(crate) fn maybe_rebuild_index(root: &Path, config: &Config) -> Result<Option<IndexOutcome>> {
     if crate::util::NO_INDEX.load(std::sync::atomic::Ordering::Relaxed) {
         return Ok(None);
     }

@@ -9,6 +9,31 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+/// Crate version from `Cargo.toml`.
+pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Git revision the binary was built from (`unknown` outside a git checkout).
+pub(crate) const fn git_sha() -> &'static str {
+    env!("MEMROUTE_GIT_SHA")
+}
+
+/// Whether the working tree had uncommitted changes at build time.
+pub(crate) fn git_dirty() -> bool {
+    env!("MEMROUTE_GIT_DIRTY") == "1"
+}
+
+/// Build timestamp rendered as UTC `YYYY-MM-DD HH:MM`.
+pub(crate) fn build_time() -> String {
+    let epoch = env!("MEMROUTE_BUILD_EPOCH").parse::<u64>().unwrap_or(0);
+    datetime_from_epoch(epoch)
+}
+
+/// One-line `version+sha` identifier used by `--version`.
+pub(crate) fn version_line() -> String {
+    let dirty = if git_dirty() { "-dirty" } else { "" };
+    format!("{VERSION}+{}{dirty}", git_sha())
+}
+
 /// Global JSON output switch; set once in `main` and read by `print_output`.
 pub(crate) static JSON_OUTPUT: AtomicBool = AtomicBool::new(false);
 
@@ -157,6 +182,14 @@ mod tests {
         assert_eq!(datetime_from_epoch(0), "1970-01-01 00:00");
         assert_eq!(date_from_epoch(1_700_000_000), "2023-11-14");
         assert_eq!(datetime_from_epoch(1_700_000_000), "2023-11-14 22:13");
+    }
+
+    #[test]
+    fn version_line_carries_sha_and_dirty_flag() {
+        let line = version_line();
+        assert!(line.starts_with(VERSION));
+        assert!(line.contains(git_sha()));
+        assert_eq!(line.ends_with("-dirty"), git_dirty());
     }
 
     #[test]

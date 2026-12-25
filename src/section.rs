@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use policy_kernel::heading::{Section, markdown_sections};
 
 use crate::{
@@ -76,35 +76,44 @@ pub(crate) fn find_fixed_section(content: &str, title: &str) -> Option<LocatedSe
     }
 }
 
-fn require_section(content: &str, title: &str) -> Result<LocatedSection> {
-    find_fixed_section(content, title).with_context(|| {
-        let mut available = section_titles(content)
-            .into_iter()
-            .filter(|(level, _)| *level == 2)
-            .map(|(_, title)| title)
-            .collect::<Vec<_>>();
-        available.dedup();
-        format!(
-            "section `{title}` is missing or duplicated; available sections: {}",
-            available.join(", ")
+/// Locate the unique section for an edit operation at any heading level,
+/// matching either the exact heading title or a full ` > ` heading path.
+/// Returns `None` when no unique section matches (including ambiguity).
+pub(crate) fn find_any_section(content: &str, selector: &str) -> Option<LocatedSection> {
+    let lines = line_slice(content);
+    let sections = markdown_sections(&lines);
+    policy_kernel::heading::find_section(&sections, selector)
+        .ok()
+        .map(|section| LocatedSection {
+            section: section.clone(),
+        })
+}
+
+pub(crate) fn require_section(content: &str, title: &str) -> Result<LocatedSection> {
+    let lines = line_slice(content);
+    let sections = markdown_sections(&lines);
+    let section = policy_kernel::heading::find_section(&sections, title).map_err(|error| {
+        anyhow::Error::new(
+            crate::error::MemrouteError::new(error.code, error.message)
+                .with_available(error.available)
+                .with_fix_hint("use the full heading path `父 > 子` or a `title@<line>` suffix"),
         )
+    })?;
+    Ok(LocatedSection {
+        section: section.clone(),
     })
 }
 
-/// Titles of all sections (any level) as `(level, title)`, in document order.
-pub(crate) fn section_titles(content: &str) -> Vec<(usize, String)> {
-    let lines = line_slice(content);
-    markdown_sections(&lines)
-        .into_iter()
-        .map(|section| (section.level, section.title))
-        .collect()
-}
-
-/// Check whether a fixed section title is part of the kind's template.
+/// Validate a `--section` selector.
+///
+/// Fixed template sections are always accepted. Custom headings are accepted
+/// when `allow_custom` is set (`--create-section`, `--replace`, and `delete`);
+/// `--append` keeps the stricter rule because appendable sections are defined
+/// by the kind's template.
 pub(crate) fn validate_section_name(
     kind: KnowledgeKind,
     section: &str,
-    create_section: bool,
+    allow_custom: bool,
 ) -> Result<()> {
     let section = section.trim();
     if section.is_empty() {
@@ -113,20 +122,13 @@ pub(crate) fn validate_section_name(
     if section.contains('#') || section.contains('\n') {
         bail!("--section must be a single heading text without `#`");
     }
-    let allowed = allowed_sections(kind);
-    if allowed.contains(&section) {
-        return Ok(());
-    }
-    if create_section {
-        if section.chars().any(char::is_whitespace) && section.contains(" #") {
-            bail!("--create-section title must be a plain heading text");
-        }
+    if allowed_sections(kind).contains(&section) || allow_custom {
         return Ok(());
     }
     bail!(
-        "section `{section}` is not a fixed section of a {} file; allowed: {}; use --create-section to add a new section",
+        "section `{section}` is not a fixed section of a {} file; allowed: {}",
         kind.as_str(),
-        allowed.join(", ")
+        allowed_sections(kind).join(", ")
     );
 }
 
@@ -196,6 +198,7 @@ pub(crate) fn replace_section_body(
     verify_expected_hash(content, &located, expected_hash)?;
     let heading = section_heading_line(content, &located.section);
     let trimmed = replacement.trim();
+    reject_leading_heading(trimmed, located.section.level, section_title)?;
     let new_block = if trimmed.is_empty() {
         heading
     } else {
@@ -209,6 +212,36 @@ pub(crate) fn replace_section_body(
         &new_block,
     );
     Ok(ensure_trailing_newline(updated))
+}
+
+/// Reject a replacement whose first non-empty line is an ATX heading at or
+/// above the section level; such input silently produces duplicate headings
+/// that later make every section operation ambiguous.
+fn reject_leading_heading(
+    replacement: &str,
+    section_level: usize,
+    section_title: &str,
+) -> Result<()> {
+    let Some(first) = replacement.lines().find(|line| !line.trim().is_empty()) else {
+        return Ok(());
+    };
+    let trimmed = first.trim_start();
+    let hashes = trimmed
+        .chars()
+        .take_while(|character| *character == '#')
+        .count();
+    if hashes == 0 || hashes > 6 || trimmed.chars().nth(hashes) != Some(' ') {
+        return Ok(());
+    }
+    if hashes <= section_level {
+        let title = trimmed[hashes..].trim();
+        bail!(
+            "replacement body must not start with a level-{hashes} heading (`{title}`); \
+             `--replace` keeps the `## {section_title}` heading and replaces only the body. \
+             Remove the leading heading line and retry."
+        );
+    }
+    Ok(())
 }
 
 /// Render a replacement body for a fixed section from plain text: each
@@ -232,9 +265,12 @@ pub(crate) fn verify_expected_hash(
         return Ok(());
     }
     bail!(
-        "content hash mismatch for section `{}`: expected {}, current {}",
+        "content hash mismatch for section `{}`: expected {}, current {}. \
+         The section changed since the hash was read; retry with `--expected-hash {}` \
+         (get the current hash from `memroute list --workspace <ws> '<path>#<section>' --json`).",
         located.section.title,
         expected,
+        current,
         current
     );
 }
@@ -264,10 +300,32 @@ pub(crate) fn add_new_section(content: &str, title: &str, body: &str) -> Result<
     Ok(out)
 }
 
-/// Delete one section (heading line through `line_end`).
+/// One-based inclusive end line of the whole subtree owned by `target`: the
+/// line before the next heading at the same or a higher level (or end of
+/// document). Section line ranges from `markdown_sections` stop at the next
+/// heading of any level, so callers that delete a section must extend the
+/// range through its nested subsections.
+pub(crate) fn subtree_end(content: &str, target: &Section) -> usize {
+    let lines = line_slice(content);
+    let sections = markdown_sections(&lines);
+    let Some(index) = sections
+        .iter()
+        .position(|section| section.line == target.line)
+    else {
+        return target.line_end;
+    };
+    sections
+        .iter()
+        .skip(index + 1)
+        .find(|section| section.level <= target.level)
+        .map_or(lines.len(), |section| section.line.saturating_sub(1))
+}
+
+/// Delete one section and its nested subsections.
 pub(crate) fn delete_section(content: &str, section_title: &str) -> Result<String> {
     let located = require_section(content, section_title)?;
-    let updated = replace_lines(content, located.section.line, located.section.line_end, "");
+    let end = subtree_end(content, &located.section);
+    let updated = replace_lines(content, located.section.line, end, "");
     Ok(collapse_blank_runs(ensure_trailing_newline(updated)))
 }
 
@@ -413,6 +471,30 @@ mod tests {
     }
 
     #[test]
+    fn replace_rejects_leading_heading_that_would_duplicate_section() {
+        let doc = "# T\n\n## 事实\n\nold body\n\n## 约束\n\nx\n";
+        let error = replace_section_body(doc, "事实", "## 事实\n\nnew body", None).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("must not start with a level-2 heading")
+        );
+        // A deeper subsection heading is valid body content.
+        let updated = replace_section_body(doc, "事实", "### 子现象\n\ndetail", None).unwrap();
+        assert!(updated.contains("### 子现象\n\ndetail"));
+        assert!(updated.contains("## 约束"));
+    }
+
+    #[test]
+    fn replace_resolves_duplicate_titles_by_line_suffix() {
+        let doc = "# T\n\n## 事实\n\nfirst\n\n## 事实\n\nsecond\n";
+        let updated = replace_section_body(doc, "事实@7", "replaced", None).unwrap();
+        assert!(updated.contains("## 事实\n\nreplaced\n"));
+        assert!(updated.contains("## 事实\n\nfirst\n"));
+        assert!(!updated.contains("second"));
+    }
+
+    #[test]
     fn append_only_sections_accept_only_appends_and_skip_duplicates() {
         // Append-only sections refuse replacement and accept appends only.
         let memory = "# T\n\n## 事实\n\nx\n\n## 决策记录\n\n- 2026-01-01: first\n";
@@ -543,6 +625,34 @@ mod tests {
         assert!(validate_section_name(KnowledgeKind::MemoryStableFact, "事实", false).is_ok());
         assert!(validate_section_name(KnowledgeKind::MemoryStableFact, "乱写", false).is_err());
         assert!(validate_section_name(KnowledgeKind::MemoryStableFact, "乱写", true).is_ok());
+    }
+
+    #[test]
+    fn custom_and_subsection_sections_can_be_replaced_or_deleted() {
+        let doc = "# T\n\n## 现象\n\nx\n\n## 现场\n\nwater\n\n### 子现象\n\ndetail\n";
+        let located = find_any_section(doc, "现象").expect("custom level-two section");
+        let replaced =
+            replace_section_body(doc, "现象", "y", Some(&located.body_hash(doc))).unwrap();
+        assert!(replaced.contains("## 现象\n\ny\n"));
+        assert!(replaced.contains("### 子现象\n\ndetail"));
+
+        let sub = find_any_section(doc, "子现象").expect("subsection");
+        let sub_replaced =
+            replace_section_body(doc, "子现象", "new detail", Some(&sub.body_hash(doc))).unwrap();
+        assert!(sub_replaced.contains("### 子现象\n\nnew detail\n"));
+        assert!(sub_replaced.contains("## 现场\n\nwater"));
+
+        let sub_deleted = delete_section(doc, "子现象").unwrap();
+        assert!(!sub_deleted.contains("### 子现象"));
+        assert!(sub_deleted.contains("## 现场\n\nwater\n"));
+
+        let deleted = delete_section(doc, "现象").unwrap();
+        assert!(!deleted.contains("## 现象"));
+        assert!(deleted.contains("## 现场"));
+
+        assert!(find_any_section(doc, "不存在").is_none());
+        assert!(validate_section_name(KnowledgeKind::MemoryStableFact, "现象", true).is_ok());
+        assert!(validate_section_name(KnowledgeKind::MemoryStableFact, "现象", false).is_err());
     }
 
     #[test]

@@ -6,7 +6,9 @@ use serde::Serialize;
 
 use crate::{
     cli::{FeedbackArgs, FeedbackOutcome},
-    events::{EventCandidate, EventLog, FeedbackEvent, RouteInvocationEvent},
+    events::{
+        EventCandidate, EventLog, FeedbackEvent, LoggedEvent, RouteInvocationEvent, parse_event_log,
+    },
     util::{epoch_millis, print_output},
 };
 
@@ -17,11 +19,30 @@ pub(crate) struct FeedbackOutput {
     accepted_chunk_ids: Vec<String>,
 }
 
-pub(crate) fn feedback_command(args: FeedbackArgs, event_log: Option<&EventLog>) -> Result<()> {
+pub(crate) fn feedback_command(
+    root: &Path,
+    args: FeedbackArgs,
+    event_log: Option<&EventLog>,
+) -> Result<()> {
+    if let Some(session_id) = &args.session {
+        let event_log = event_log.context(
+            "feedback requires the local event log; use the same `--event-log` path as route (event logging is currently on)",
+        )?;
+        return feedback_session(root, session_id, args.outcome, event_log);
+    }
     let event_log = event_log.context(
         "feedback requires the local event log; use the same `--event-log` path as route (event logging is currently on)",
     )?;
-    let route_event = event_log.route_event(&args.request_id)?;
+    let request_id = args.request_id.as_deref().ok_or_else(|| {
+        crate::error::fail(
+            "feedback_request_id_required",
+            "feedback requires --request-id unless --session is used",
+        )
+        .with_fix_hint(
+            "pass `--request-id <id>` from the route output, or use `--session <id>` to close out a whole session",
+        )
+    })?;
+    let route_event = event_log.route_event(request_id)?;
     let mut chunk_ids = args.chunk;
     if let Some(path) = args.chunk_ids_file {
         chunk_ids.extend(read_chunk_ids_file(&path)?);
@@ -32,16 +53,79 @@ pub(crate) fn feedback_command(args: FeedbackArgs, event_log: Option<&EventLog>)
         schema_version: 1,
         event_type: "route_feedback".to_owned(),
         timestamp_epoch_millis: epoch_millis(),
-        request_id: args.request_id.clone(),
+        request_id: request_id.to_owned(),
         outcome: args.outcome,
         chunk_ids: accepted_chunk_ids.clone(),
     })?;
     let output = FeedbackOutput {
-        request_id: args.request_id,
+        request_id: request_id.to_owned(),
         outcome: args.outcome,
         accepted_chunk_ids,
     };
     print_output(&output)
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct FeedbackSessionOutput {
+    pub(crate) session: String,
+    pub(crate) outcome: FeedbackOutcome,
+    pub(crate) recorded_requests: Vec<String>,
+    pub(crate) candidates: usize,
+}
+
+/// Apply one outcome to every unfed route request recorded in a session.
+fn feedback_session(
+    root: &Path,
+    session_id: &str,
+    outcome: FeedbackOutcome,
+    event_log: &EventLog,
+) -> Result<()> {
+    let session = crate::commands::session::load_session(root, session_id)?;
+    let parsed = parse_event_log(&event_log.path)?;
+    let fed_back = parsed
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            LoggedEvent::RouteFeedback(feedback) => Some(feedback.request_id.clone()),
+            _ => None,
+        })
+        .collect::<HashSet<_>>();
+    let mut recorded_requests = Vec::new();
+    let mut candidates = 0usize;
+    for request_id in &session.route_requests {
+        if fed_back.contains(request_id) {
+            continue;
+        }
+        let route_event = event_log.route_event(request_id)?;
+        let chunk_ids = if outcome.requires_chunks() {
+            route_event
+                .l1_context
+                .iter()
+                .chain(&route_event.l2_context)
+                .chain(&route_event.refs)
+                .map(|candidate| candidate.chunk_id.clone())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let accepted = validate_feedback_chunks(&route_event, outcome, chunk_ids)?;
+        candidates += accepted.len();
+        event_log.append(&FeedbackEvent {
+            schema_version: 1,
+            event_type: "route_feedback".to_owned(),
+            timestamp_epoch_millis: epoch_millis(),
+            request_id: request_id.clone(),
+            outcome,
+            chunk_ids: accepted,
+        })?;
+        recorded_requests.push(request_id.clone());
+    }
+    print_output(&FeedbackSessionOutput {
+        session: session_id.to_owned(),
+        outcome,
+        recorded_requests,
+        candidates,
+    })
 }
 
 pub(crate) fn validate_feedback_chunks(
@@ -50,10 +134,24 @@ pub(crate) fn validate_feedback_chunks(
     mut chunk_ids: Vec<String>,
 ) -> Result<Vec<String>> {
     if outcome.requires_chunks() && chunk_ids.is_empty() {
-        bail!("feedback outcome requires at least one --chunk");
+        return Err(crate::error::fail(
+            "feedback_chunks_required",
+            format!(
+                "feedback outcome `{}` requires at least one --chunk",
+                outcome.as_str()
+            ),
+        )
+        .with_fix_hint(
+            "pass `--chunk <id>`, `--chunk l1:N` / `l2:N` / `ref:N`, or `--chunk-ids-file <path>`",
+        )
+        .into());
     }
     if !outcome.requires_chunks() && !chunk_ids.is_empty() {
-        bail!("blocked feedback must not include --chunk");
+        return Err(crate::error::fail(
+            "feedback_chunks_forbidden",
+            "blocked feedback must not include --chunk",
+        )
+        .into());
     }
 
     let routed_chunk_ids = route_event
@@ -100,7 +198,19 @@ pub(crate) fn validate_feedback_chunks(
                 );
             }
         }
-        bail!(message.trim_end().to_owned());
+        let mut available = routed_chunk_ids
+            .iter()
+            .map(|chunk_id| (*chunk_id).to_owned())
+            .collect::<Vec<_>>();
+        available.sort();
+        return Err(
+            crate::error::fail("feedback_chunk_unknown", message.trim_end().to_owned())
+                .with_available(available)
+                .with_fix_hint(
+                    "reference candidates by rank: --chunk l1:N, l2:N, ref:N, or a bare rank",
+                )
+                .into(),
+        );
     }
 
     chunk_ids.sort();
@@ -174,15 +284,22 @@ pub(crate) fn rank_candidate<'a>(
     spec: &str,
     label: &str,
 ) -> Result<&'a EventCandidate> {
-    let rank: usize = spec.trim().parse().with_context(|| {
-        format!("invalid chunk index `{spec}`; expected a 1-based rank or {label}:<rank>")
+    let rank: usize = spec.trim().parse().map_err(|_| {
+        crate::error::fail(
+            "feedback_rank_invalid",
+            format!("invalid chunk index `{spec}`; expected a 1-based rank or {label}:<rank>"),
+        )
     })?;
     let ranks = candidates
         .iter()
         .map(|candidate| candidate.rank)
         .collect::<Vec<_>>();
-    let position = resolve_rank(&ranks, rank).with_context(|| {
-        format!("chunk index {rank} not found among this route's {label} candidates")
+    let position = resolve_rank(&ranks, rank).ok_or_else(|| {
+        crate::error::fail(
+            "feedback_rank_not_found",
+            format!("chunk index {rank} not found among this route's {label} candidates"),
+        )
+        .with_available(ranks.iter().map(ToString::to_string).collect())
     })?;
     Ok(&candidates[position])
 }

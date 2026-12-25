@@ -57,7 +57,7 @@ pub(crate) struct BatchEntry {
 }
 
 impl BatchEntry {
-    fn is_open(&self) -> bool {
+    pub(crate) fn is_open(&self) -> bool {
         self.ended.trim().is_empty() || self.ended.trim() == OPEN_MARK
     }
 
@@ -104,7 +104,7 @@ pub(crate) struct BatchView {
 }
 
 impl BatchView {
-    fn from_entry(entry: &BatchEntry) -> Self {
+    pub(crate) fn from_entry(entry: &BatchEntry) -> Self {
         Self {
             batch: entry.number,
             title: entry.title.clone(),
@@ -284,7 +284,7 @@ fn batch_file(
     Ok((workspace_root, batch, relative))
 }
 
-fn read_batch(path: &Path, task: &str) -> Result<Vec<BatchEntry>> {
+pub(crate) fn read_batch(path: &Path, task: &str) -> Result<Vec<BatchEntry>> {
     if !path.is_file() {
         return Ok(Vec::new());
     }
@@ -349,13 +349,7 @@ fn finish_batch(
         Some(1),
     )?;
     print_output(&BatchOutput {
-        index_status: Some(
-            outcome
-                .as_ref()
-                .map(|o| o.status)
-                .unwrap_or("skipped")
-                .to_owned(),
-        ),
+        index_status: Some(outcome.as_ref().map_or("skipped", |o| o.status).to_owned()),
         notes,
         ..output
     })

@@ -183,21 +183,28 @@ All commands accept `--root <collection-root>`. JSON output is intended for agen
 | Command | Purpose |
 |---|---|
 | `index [--force]` | Build or refresh the local index. Source hashes and dictionary fingerprints skip an unchanged collection unless `--force` is supplied. |
-| `route <query> [--workspace <name>]...` | Generate a bounded evidence plan (l1_context, l2_context, refs, dependencies, batches); `--lookup` switches to point lookup. |
+| `route <query>... [--workspace <name>]...` | Generate a bounded evidence plan (l1_context, l2_context, refs, dependencies, batches); `--lookup` switches to point lookup. |
 | `list [--workspace <name>] [--detail] [--paths-only]` | List documents, section-level knowledge points, or plain paths. |
 | `audit [--refs] [--fingerprints] [--deep]` | Find broken knowledge-navigation references, unrouted memory files, and collection-size warnings; `--refs` adds Ref integrity and freshness checks; `--fingerprints` validates inline `@sha256:<hex>` content fingerprints on every `## 依赖` declaration (exit code 2 when any is `CHANGED` or `BROKEN`). |
 | `review --workspace <name> --task <task-name>` | Suggest reusable conclusions from a task record; it never edits knowledge files. |
 | `impact <path>` | Show indexed chunks and likely navigation entries affected by a source path. |
+| `status` | Show build provenance (git sha, dirty flag, build time), collection layout, and index freshness. `--version` prints `version+sha`. |
+| `task-context --workspace <name> --task <name>` | Assemble one-call context for a task: goal, resolved dependencies, loaded knowledge, batches. |
+| `finish-task --workspace <name> --task <name>` | Task closeout report: open batches, promotion candidates, feedback coverage. |
+| `prompt --workspace <name> --task <name>` | Print a prompt fragment (L0 rules, goal, dependencies, loaded knowledge, operating rules) for injecting into an agent session. |
+| `mcp` | Run a stdio MCP server so agent frameworks can call memroute as tools. |
+| `session begin/end/list` | Manage agent task sessions; `route --session` records requests, `feedback --session --outcome` closes them out, `session end` reports coverage. |
+| `gaps [--workspace <name>]` | Summarize `needs-ref` feedback as knowledge gaps to fill. |
 | `feedback --request-id <id> --chunk <ref>... --outcome <outcome>` | Record how routed candidates were used; requires the local event log. |
 | `analyze [--workspace <name>]` | Summarize command durations, route coverage, candidate counts, feedback outcomes, and an effectiveness conclusion from the local event log. |
 | `vocab <list \| add \| remove \| stats \| export \| import>` | Manage protected entity terms and query-time synonyms; mutations rebuild the index. |
 | `plan check \| plan rebind <scenario> --workspace <name>` | Validate a plan's declared dependencies against current knowledge or rebind one to a new snapshot. |
 | `create <memory \| task \| plan \| ref>` | Create a knowledge file from the fixed section template (`memory/<topic>.md`, `tasks/<task>/task.md` + `scripts/<task>/`, `plans/<scenario>/plan.md`, `reference/<name>.md`). |
-| `update <memory \| task \| plan \| ref>` | Replace or append a fixed section (body via `--from-file`/`--stdin`, `--expected-hash` optimistic lock), edit metadata, or add/remove `## 依赖` declarations. |
+| `update <memory \| task \| plan \| ref>` | Replace or append a section (fixed, custom, or nested; body via `--from-file`/`--stdin`, `--expected-hash` optimistic lock), edit metadata, or add/remove `## 依赖` declarations. |
 | `delete <memory \| task \| plan \| ref>` | Delete a section or file; `--dry-run` (default) lists dependents, `--yes` executes, `--force` overrides pinned `@sha256` dependents. `delete task` keeps `batch.md` and `scripts/` unless `--with-batch`/`--with-scripts` is given. |
 | `batch <add \| finish \| update \| append \| list \| remove>` | Maintain `tasks/<task>/batch.md`: one `## 批次 N：<标题>` block per batch with `开始时间`/`结束时间`/`步骤`/`推进结果` and append-only record lines. |
 
-All commands accept `--json` for structured output and the global `--event-log <path|off>` option to redirect or disable the local event log.
+All commands accept `--json` for structured output and the global `--event-log <path|off>` option to redirect or disable the local event log. `memroute feedback --session <id> --outcome <outcome>` applies one outcome to every unfed route request in a session, which closes out a task in one step.
 
 Managed knowledge files (`memory/`, `tasks/`, `plans/`, `reference/`) should be created, modified, dependency-edited, and deleted through `memroute create/update/delete/batch` only — not edited directly. The CLI does not currently reject out-of-band edits, so this is a caller/agent governance rule (see the `agent-workspace-init` skill): direct edits skip section/dependency validation, the `--expected-hash` optimistic lock, and the automatic `index` / `plan check` hooks, and leave no event-log record.
 
@@ -210,7 +217,7 @@ memroute --root "$COLLECTION_ROOT" index --force
 
 ### Route
 
-In plan mode `route --limit` must be between **3** and **8**; `--lookup` is a point-lookup mode with a **1**--**64** range and skips plan policy and dependency assembly. `--workspace` is repeatable; omit it to search all enabled workspaces.
+In plan mode `route --limit` must be between **3** and **8**; `--lookup` is a point-lookup mode with a **1**--**64** range and skips plan policy and dependency assembly. `--workspace` is repeatable; omit it to search all enabled workspaces. The query may be given as one combined string or as several separate positional terms; the terms are joined with spaces in order, so `route migrate database storage` is equivalent to `route "migrate database storage"`.
 
 ```bash
 memroute --root "$COLLECTION_ROOT" \
@@ -224,6 +231,8 @@ memroute --root "$COLLECTION_ROOT" \
   --risk high \
   --json
 ```
+
+`--excerpt none` returns navigation-only candidates (path, heading, line range, hash) without section excerpts, which saves context tokens when the agent plans to read the cited source next.
 
 For `--risk high`, MemRoute returns `refs` (external authority entries) in addition to `l1_context` and `l2_context`. In plan mode the output also carries `dependencies` (with `VALID` / `CHANGED` / `BROKEN` / `UNDECLARED` / `UNVERIFIED` status) and `batches`. Before acting, open the cited original systems and verify current state, permissions, and change requirements.
 
@@ -291,6 +300,18 @@ memroute --root "$COLLECTION_ROOT" analyze --workspace platform --json
 ```
 
 `analyze` reads the local event log only and emits `data_quality`, `metrics`, and `conclusion`. Focus on `data_quality.malformed_line_count`, `feedback_route_coverage_percent`, `used_candidate_rate_among_judged_percent`, and `conclusion`. When the conclusion is `insufficient_data`, `early_signal`, `insufficient_discrimination`, or `needs_attention`, keep recording `background`, `rejected`, or `needs-ref` feedback and fix log integrity or high-risk Ref coverage before treating the result as effective.
+
+## MCP server
+
+`memroute mcp` runs a stdio MCP (Model Context Protocol) server. The agent framework starts it once as a long-lived child process and speaks newline-delimited JSON-RPC 2.0 with it; it is not a system daemon. Tools mirror the CLI (`route`, `list`, `status`, `task-context`, `finish-task`, `prompt`, `feedback`, `audit`, `analyze`) and each call is dispatched to a `memroute --json <subcommand>` subprocess, so the governance rules and the CLI stay the single source of truth.
+
+```bash
+memroute --root "$COLLECTION_ROOT" mcp
+# or register it in the agent framework's MCP configuration:
+#   "mcpServers": { "memroute": { "command": "memroute", "args": ["mcp", "--root", "<collection-root>"] } }
+```
+
+The MCP surface is an additional entry point alongside the CLI; it does not replace shell usage.
 
 ## Agent Skill
 

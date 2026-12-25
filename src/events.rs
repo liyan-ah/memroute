@@ -6,7 +6,7 @@ use std::{
     time::Instant,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use fs2::FileExt;
 use policy_kernel::rank::rank_of;
 use serde::{Deserialize, Serialize};
@@ -216,10 +216,17 @@ impl EventLog {
                 return serde_json::from_value(value).context("parse route invocation event");
             }
         }
-        bail!(
-            "route request `{request_id}` was not found in {}",
-            self.path.display()
+        Err(crate::error::fail(
+            "route_request_not_found",
+            format!(
+                "route request `{request_id}` was not found in {}",
+                self.path.display()
+            ),
         )
+        .with_fix_hint(
+            "use the request_id printed by the route invocation that produced the candidates",
+        )
+        .into())
     }
 }
 
@@ -368,7 +375,7 @@ mod tests {
             verified_at: None,
             canonical_ref: None,
             content_hash: content_hash("sensitive source text"),
-            excerpt: "sensitive source text".to_owned(),
+            excerpt: Some("sensitive source text".to_owned()),
         }];
         let candidates = event_candidates(&results);
         let serialized = serde_json::to_string(&candidates).unwrap();

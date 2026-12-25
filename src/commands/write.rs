@@ -1,10 +1,11 @@
 //! `create` / `update` / `delete`: template-based knowledge file writers.
 //!
-//! Every writer locates fixed sections through `policy_kernel::heading`
+//! Every writer locates sections through `policy_kernel::heading`
 //! (sections are computed on the fly; no table of contents is stored or
-//! inserted into user files), validates the section against the kind's
-//! template, writes, reparses to confirm only the target changed, then
-//! rebuilds the index and emits a content-free event.
+//! inserted into user files), validates the section selection (custom and
+//! nested sections are allowed for replace/delete), writes, reparses to
+//! confirm only the target and its ancestors changed, then rebuilds the
+//! index and emits a content-free event.
 
 use std::{
     fs,
@@ -31,9 +32,9 @@ use crate::{
     events::{EventLog, emit_command_invocation},
     manifest::read_manifest,
     section::{
-        add_dependency, add_new_section, append_to_section, delete_section, find_fixed_section,
-        normalize_replacement, remove_dependency, replace_section_body, validate_section_name,
-        verify_expected_hash,
+        add_dependency, add_new_section, append_to_section, delete_section, find_any_section,
+        find_fixed_section, normalize_replacement, remove_dependency, replace_section_body,
+        subtree_end, validate_section_name, verify_expected_hash,
     },
     template::{
         HeaderInput, KnowledgeKind, batch_path, memory_kind_of, memory_path, plan_path,
@@ -406,6 +407,10 @@ pub(crate) fn create_command(
         Some(workspace.clone()),
         Some(1),
     )?;
+    let mut notes = notes;
+    notes.push(format!(
+        "Confirm indexing with `memroute list --workspace {workspace} --json`."
+    ));
     print_output(&WriteOutput {
         action: "created".to_owned(),
         kind: kind_name,
@@ -413,13 +418,7 @@ pub(crate) fn create_command(
         path: relative,
         sections: Vec::new(),
         content_hash: Some(content_hash(&content)),
-        index_status: Some(
-            outcome
-                .as_ref()
-                .map(|o| o.status)
-                .unwrap_or("skipped")
-                .to_owned(),
-        ),
+        index_status: Some(outcome.as_ref().map_or("skipped", |o| o.status).to_owned()),
         notes,
     })
 }
@@ -516,7 +515,9 @@ fn apply_section_update(
         return Ok(None);
     };
     let section = section.trim();
-    validate_section_name(kind, section, args.create_section)?;
+    // Custom/nested headings are addressable for create and replace. Append
+    // stays strict: only the kind's append-only template sections accept it.
+    validate_section_name(kind, section, args.create_section || args.replace)?;
     let body = read_body(args)?;
     let updated = match (args.replace, args.append, args.create_section) {
         (true, _, _) => {
@@ -609,29 +610,58 @@ fn append_list_items(content: &str, section: &str, items: &[String]) -> Result<S
 fn verify_only_section_changed(before: &str, after: &str, section: &str) -> Result<()> {
     let before_sections = section_hashes(before);
     let after_sections = section_hashes(after);
-    for (title, hash) in &before_sections {
-        if title == section {
+    // Replacing or deleting a nested heading legitimately changes its parent
+    // section body; all sections overlapping the target range are expected to
+    // change. Everything else must keep its exact body hash.
+    let allowed = find_any_section(before, section)
+        .map_or_else(std::collections::BTreeSet::new, |located| {
+            overlapping_section_keys(before, &located.section)
+        });
+    for (key, hash) in &before_sections {
+        if allowed.contains(key) {
             continue;
         }
-        match after_sections.get(title) {
+        match after_sections.get(key) {
             Some(other) if other == hash => {}
-            Some(_) => bail!("update would have changed non-target section `{title}`; aborting"),
-            None => bail!("update would have removed non-target section `{title}`; aborting"),
+            Some(_) => bail!(
+                "update would have changed non-target section `{}`; aborting",
+                key.1
+            ),
+            None => bail!(
+                "update would have removed non-target section `{}`; aborting",
+                key.1
+            ),
         }
     }
     Ok(())
 }
 
-fn section_hashes(content: &str) -> std::collections::BTreeMap<String, String> {
+fn section_key(section: &policy_kernel::heading::Section) -> (usize, String) {
+    (section.level, section.title.clone())
+}
+
+fn overlapping_section_keys(
+    content: &str,
+    target: &policy_kernel::heading::Section,
+) -> std::collections::BTreeSet<(usize, String)> {
+    let lines = content.lines().collect::<Vec<_>>();
+    let end = subtree_end(content, target);
+    policy_kernel::heading::markdown_sections(&lines)
+        .into_iter()
+        .filter(|section| section.line <= end && section.line_end >= target.line)
+        .map(|section| section_key(&section))
+        .collect()
+}
+
+fn section_hashes(content: &str) -> std::collections::BTreeMap<(usize, String), String> {
     let lines = content.lines().collect::<Vec<_>>();
     policy_kernel::heading::markdown_sections(&lines)
         .into_iter()
-        .filter(|section| section.level == 2)
         .map(|section| {
             let start = section.line.saturating_sub(1).min(lines.len());
             let end = section.line_end.min(lines.len());
             let body = lines[start..end].join("\n").trim_end().to_owned();
-            (section.title, content_hash(&body))
+            (section_key(&section), content_hash(&body))
         })
         .collect()
 }
@@ -959,6 +989,11 @@ pub(crate) fn update_command(
         Some(workspace.clone()),
         Some(outcome.sections.len()),
     )?;
+    let mut notes = outcome.notes;
+    notes.push(
+        "Run `memroute impact <workspace>/<path> --json` to see affected chunks, and `memroute audit --fingerprints --json` if the section is a dependency target."
+            .to_owned(),
+    );
     print_output(&WriteOutput {
         action: "updated".to_owned(),
         kind: kind_name,
@@ -969,12 +1004,62 @@ pub(crate) fn update_command(
         index_status: Some(
             index_outcome
                 .as_ref()
-                .map(|o| o.status)
-                .unwrap_or("skipped")
+                .map_or("skipped", |o| o.status)
                 .to_owned(),
         ),
-        notes: outcome.notes,
+        notes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DOC: &str = "# T\n\n## 事实\n\nx\n\n## 现场\n\nwater\n\n### 子现象\n\ndetail\n";
+
+    #[test]
+    fn subsection_replace_keeps_ancestors_and_siblings() {
+        let replaced = replace_section_body(DOC, "子现象", "new detail", None).unwrap();
+        assert!(replaced.contains("### 子现象\n\nnew detail\n"));
+        assert!(replaced.contains("## 事实\n\nx\n"));
+        verify_only_section_changed(DOC, &replaced, "子现象").unwrap();
+    }
+
+    #[test]
+    fn subsection_delete_keeps_parent_and_siblings() {
+        let deleted = delete_section(DOC, "子现象").unwrap();
+        assert!(!deleted.contains("### 子现象"));
+        assert!(deleted.contains("## 现场\n\nwater\n"));
+        verify_only_section_changed(DOC, &deleted, "子现象").unwrap();
+    }
+
+    #[test]
+    fn parent_delete_allows_descendants_to_disappear() {
+        let deleted = delete_section(DOC, "现场").unwrap();
+        assert!(!deleted.contains("## 现场"));
+        assert!(!deleted.contains("### 子现象"));
+        verify_only_section_changed(DOC, &deleted, "现场").unwrap();
+    }
+
+    #[test]
+    fn unrelated_section_change_is_rejected() {
+        let mutated = DOC.replace("## 事实\n\nx", "## 事实\n\ny");
+        let error = verify_only_section_changed(DOC, &mutated, "子现象").unwrap_err();
+        assert!(error.to_string().contains("事实"));
+    }
+
+    #[test]
+    fn custom_section_replace_and_delete_round_trip() {
+        let missing = replace_section_body(DOC, "现象不存在", "x", None);
+        assert!(missing.is_err());
+        let custom = "# T\n\n## 自定义\n\nbody\n";
+        let replaced = replace_section_body(custom, "自定义", "new", None).unwrap();
+        assert!(replaced.contains("## 自定义\n\nnew\n"));
+        verify_only_section_changed(custom, &replaced, "自定义").unwrap();
+        let deleted = delete_section(custom, "自定义").unwrap();
+        assert!(!deleted.contains("## 自定义"));
+        verify_only_section_changed(custom, &deleted, "自定义").unwrap();
+    }
 }
 
 /// A document that references a knowledge target (for delete impact).
@@ -1070,7 +1155,9 @@ fn delete_section_from_file(
     section: &str,
     kind: KnowledgeKind,
 ) -> Result<String> {
-    validate_section_name(kind, section, false)?;
+    // Custom and nested headings are deletable; append-only template
+    // sections are rejected by the check below.
+    validate_section_name(kind, section, true)?;
     if crate::template::is_append_only(section) {
         bail!("section `{section}` is append-only and cannot be deleted");
     }
@@ -1164,8 +1251,7 @@ fn finish_delete(
         index_status: Some(
             index_outcome
                 .as_ref()
-                .map(|o| o.status)
-                .unwrap_or("skipped")
+                .map_or("skipped", |o| o.status)
                 .to_owned(),
         ),
         notes,
@@ -1197,11 +1283,20 @@ pub(crate) fn delete_command(
             let kind = memory_kind_of(&content);
             let mut dependents = find_dependents(root, config, std::slice::from_ref(&relative))?;
             if let Some(section) = section.as_deref() {
-                validate_section_name(kind, section, false)?;
+                // Any existing heading (fixed or custom, level two or deeper) is
+                // deletable unless it is an append-only template section.
+                validate_section_name(kind, section, true)?;
                 if crate::template::is_append_only(section) {
                     bail!("section `{section}` is append-only and cannot be deleted");
                 }
-                let exact = format!("{relative}#{section}");
+                // Resolve now so `--dry-run` reports the same ambiguity or
+                // missing-section error as the real execution.
+                crate::section::require_section(&content, section)?;
+                let title_part = match section.split_once('@') {
+                    Some((title, suffix)) if suffix.trim().parse::<usize>().is_ok() => title.trim(),
+                    _ => section,
+                };
+                let exact = format!("{relative}#{title_part}");
                 dependents.retain(|dependent| {
                     dependent.target == exact
                         || (!dependent.target.contains('#') && dependent.target == relative)

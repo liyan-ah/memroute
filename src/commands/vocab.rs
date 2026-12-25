@@ -90,13 +90,7 @@ pub(crate) fn vocab_command(root: &Path, config: &Config, args: VocabArgs) -> Re
                 kind: kind.as_str().to_owned(),
                 action: "add".to_owned(),
                 source,
-                index_status: Some(
-                    outcome
-                        .as_ref()
-                        .map(|o| o.status)
-                        .unwrap_or("skipped")
-                        .to_owned(),
-                ),
+                index_status: Some(outcome.as_ref().map_or("skipped", |o| o.status).to_owned()),
                 entities: None,
                 synonyms: None,
                 dead_entities: None,
@@ -123,18 +117,12 @@ pub(crate) fn vocab_command(root: &Path, config: &Config, args: VocabArgs) -> Re
                 }
             }
             vocab.save(root)?;
-let outcome = maybe_rebuild_index(root, config)?;
-let output = VocabOutput {
-    kind: kind.as_str().to_owned(),
-    action: "remove".to_owned(),
-    source: None,
-    index_status: Some(
-        outcome
-            .as_ref()
-            .map(|o| o.status)
-            .unwrap_or("skipped")
-            .to_owned(),
-    ),
+            let outcome = maybe_rebuild_index(root, config)?;
+            let output = VocabOutput {
+                kind: kind.as_str().to_owned(),
+                action: "remove".to_owned(),
+                source: None,
+                index_status: Some(outcome.as_ref().map_or("skipped", |o| o.status).to_owned()),
                 entities: None,
                 synonyms: None,
                 dead_entities: None,
@@ -216,18 +204,12 @@ let output = VocabOutput {
             let mut vocab: Vocab = serde_json::from_str(&raw).context("parse dictionaries")?;
             vocab.normalize();
             vocab.save(root)?;
-let outcome = maybe_rebuild_index(root, config)?;
-let output = VocabOutput {
-    kind: "all".to_owned(),
-    action: "import".to_owned(),
-    source: None,
-    index_status: Some(
-        outcome
-            .as_ref()
-            .map(|o| o.status)
-            .unwrap_or("skipped")
-            .to_owned(),
-    ),
+            let outcome = maybe_rebuild_index(root, config)?;
+            let output = VocabOutput {
+                kind: "all".to_owned(),
+                action: "import".to_owned(),
+                source: None,
+                index_status: Some(outcome.as_ref().map_or("skipped", |o| o.status).to_owned()),
                 entities: None,
                 synonyms: None,
                 dead_entities: None,

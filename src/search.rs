@@ -198,7 +198,9 @@ pub(crate) struct SearchResult {
     pub(crate) canonical_ref: Option<String>,
     /// SHA-256 of the section body; content-addressed evidence for snapshots.
     pub(crate) content_hash: String,
-    pub(crate) excerpt: String,
+    /// Section excerpt; omitted in navigation-only output modes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) excerpt: Option<String>,
 }
 
 pub(crate) fn chunk_id_for_parts(
@@ -554,7 +556,7 @@ pub(crate) fn document_to_result(
         verified_at: optional_text(document, fields.verified_at),
         canonical_ref: optional_text(document, fields.canonical_ref),
         content_hash: content_hash(&body),
-        excerpt: excerpt(&body, 280),
+        excerpt: Some(excerpt(&body, 280)),
     })
 }
 

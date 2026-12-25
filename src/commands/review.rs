@@ -51,47 +51,8 @@ pub(crate) fn review_command(
         .join(TASKS_DIR)
         .join(&args.task)
         .join("task.md");
-    if !task_path.is_file() {
-        bail!("task record does not exist: {}", task_path.display());
-    }
     let relative_task_path = relative_path(&workspace_root, &task_path)?;
-    let chunks = parse_markdown_chunks(
-        &workspace.name,
-        KIND_TASK_EXPERIENCE,
-        &relative_task_path,
-        &task_path,
-    )?;
-    let index = open_index(root, config)?;
-    let fields = Fields::from_schema(&index.schema())?;
-
-    let mut candidates = Vec::new();
-    for chunk in chunks {
-        if !is_promotion_candidate(&chunk) {
-            continue;
-        }
-        let query = format!("{} {}", chunk.title, chunk.entities.join(" "));
-        let related = search_index(
-            &index,
-            &fields,
-            &query,
-            Some(&workspace.name),
-            &[KIND_STABLE_FACT.to_owned(), KIND_RUNBOOK.to_owned()],
-            &chunk.entities,
-            chunk.environment.first().map(String::as_str),
-            3,
-            None,
-        )?;
-        let reason = promotion_reason(&chunk);
-        let suggested_kind = suggest_kind(&chunk);
-        candidates.push(PromotionCandidate {
-            heading_path: chunk.heading_path,
-            line_start: chunk.line_start,
-            line_end: chunk.line_end,
-            reason,
-            suggested_kind,
-            existing_related_knowledge: related,
-        });
-    }
+    let candidates = promotion_candidates(root, config, &workspace.name, &args.task)?;
 
     let content = fs::read_to_string(&task_path)?;
     let sources = extract_urls(&content);
@@ -129,6 +90,60 @@ pub(crate) fn review_command(
         Some(output.promotion_candidates.len()),
     )?;
     print_output(&output)
+}
+
+/// Extract promotion candidates for a task; shared by `review` and
+/// `finish-task` so both report the same heuristic.
+pub(crate) fn promotion_candidates(
+    root: &Path,
+    config: &Config,
+    workspace_name: &str,
+    task: &str,
+) -> Result<Vec<PromotionCandidate>> {
+    let workspace = require_workspace(config, workspace_name)?;
+    let workspace_root = root.join(&workspace.path);
+    let task_path = workspace_root.join(TASKS_DIR).join(task).join("task.md");
+    if !task_path.is_file() {
+        bail!("task record does not exist: {}", task_path.display());
+    }
+    let relative_task_path = relative_path(&workspace_root, &task_path)?;
+    let chunks = parse_markdown_chunks(
+        &workspace.name,
+        KIND_TASK_EXPERIENCE,
+        &relative_task_path,
+        &task_path,
+    )?;
+    let index = open_index(root, config)?;
+    let fields = Fields::from_schema(&index.schema())?;
+    let mut candidates = Vec::new();
+    for chunk in chunks {
+        if !is_promotion_candidate(&chunk) {
+            continue;
+        }
+        let query = format!("{} {}", chunk.title, chunk.entities.join(" "));
+        let related = search_index(
+            &index,
+            &fields,
+            &query,
+            Some(&workspace.name),
+            &[KIND_STABLE_FACT.to_owned(), KIND_RUNBOOK.to_owned()],
+            &chunk.entities,
+            chunk.environment.first().map(String::as_str),
+            3,
+            None,
+        )?;
+        let reason = promotion_reason(&chunk);
+        let suggested_kind = suggest_kind(&chunk);
+        candidates.push(PromotionCandidate {
+            heading_path: chunk.heading_path,
+            line_start: chunk.line_start,
+            line_end: chunk.line_end,
+            reason,
+            suggested_kind,
+            existing_related_knowledge: related,
+        });
+    }
+    Ok(candidates)
 }
 
 pub(crate) fn is_promotion_candidate(chunk: &Chunk) -> bool {

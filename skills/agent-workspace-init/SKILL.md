@@ -122,6 +122,23 @@ cargo install --path <memroute-repository> --force
 
 不得手动加载、复制或提交 `target/` 编译产物；Cargo 将其作为本地构建缓存管理。
 
+### Agent 协作命令与 MCP
+
+除基础检索外，memroute 提供一组面向 Agent 的复合命令：
+
+- `memroute status --json`：输出版本（`version+sha`，含 dirty 标记）、集合布局、索引指纹与是否最新，供 Agent 开工前对齐二进制与索引状态。
+- `memroute task-context --workspace <ws> --task <t> --json`：一次装配任务上下文（目标、依赖解析、已加载知识、批次），减少逐轮 route。
+- `memroute finish-task --workspace <ws> --task <t> --json`：任务收口报告（未关闭批次、review 候选、feedback 覆盖率）。
+- `memroute prompt --workspace <ws> --task <t>`：输出可直接注入 Agent system prompt 的片段（L0 规则 + 目标 + 依赖 + 已加载知识 + 操作规则）。
+- `memroute route ... --excerpt none`：导航模式，仅返回路径/标题/行号/指纹，不返回 excerpt，节省上下文 token；route 输出中的 `recall` 字段给出实体/词条覆盖率，低于 100% 时用 `list` 兜底。
+- `memroute mcp`：以 stdio JSON-RPC 运行 MCP server；Agent 框架将其作为常驻子进程启动并调用 `route`/`list`/`status`/`task-context`/`finish-task`/`prompt`/`feedback`/`audit`/`analyze` 等工具。MCP 是 CLI 的附加入口，不替代 CLI。
+- `memroute session begin --workspace <ws> --task <t>` / `session end --session <id>` / `session list`：管理任务会话；`route --session <id>` 记录请求，`feedback --session <id> --outcome <outcome>` 一次回填会话内所有未反馈的路由。
+- `memroute gaps [--workspace <ws>]`：汇总 `needs-ref` 反馈为知识缺口，便于定向补充 Ref 或已确认知识。
+
+知识写法建议：每个章节尽量自包含（一个段落能独立说明一个事实或步骤），避免跨章节的长指代；这样标题级 excerpt 与 `--excerpt none` 导航后回读原文都能获得完整语义。
+
+`--json` 模式下错误以 `{ "error": { code, message, available, fix_hint } }` 输出，Agent 可依据 `fix_hint` 自助恢复；同名 section 可用 `title@<line>` 行号后缀定位。
+
 ### 本地事件日志与反馈
 
 MemRoute 默认在 `<collection-root>/.memroute/events.jsonl` 追加本地 JSONL 调用事件；该文件是派生数据，必须被忽略且不得上传。可用 `--event-log <local-jsonl>` 改用另一本地日志，或用 `--event-log off` 关闭记录；关闭后不能使用 `feedback`。
@@ -176,7 +193,7 @@ memroute --root <collection-root> feedback --request-id <request-id> --chunk-ids
 memroute --root <collection-root> route "<task-summary>" --workspace <workspace> --intent <action> --entity <entity> --environment <environment> --limit 3 --task-id <task-name> --json
 ```
 
-`--workspace` 可重复以包含多个 workspace；省略时检索全部已启用 workspace。`--lookup` 为点位查询模式（不做计划策略与依赖装配，limit 1--64）。
+`--workspace` 可重复以包含多个 workspace；省略时检索全部已启用 workspace。`<task-summary>` 可以用引号写成一个字符串，也可以写成多个位置参数（按空格顺序拼接成一个查询）。`--lookup` 为点位查询模式（不做计划策略与依赖装配，limit 1--64）。
 
    若 `route` 的 `l1_context`、`l2_context`、`refs` 全为空（或召回明显不相关），不要回头依赖 `AGENTS.md` 的导航表，改用 `list` 列出该 workspace 的全部知识，再从中挑选候选并阅读：
 
@@ -196,7 +213,7 @@ memroute --root <collection-root> route "<task-summary>" --workspace <workspace>
 
 ## 知识文件章节模板
 
-章节名是机器读取的契约：二级标题名称逐字固定、不得改名或加别名，同名二级标题在每个文件中唯一；三级标题可自由使用，不参与写入寻址。章节内格式由 CLI 生成，调用方只传值，不得手改其他章节。
+章节名是机器读取的契约：固定二级章节名逐字固定、不得改名或加别名，同名二级标题在每个文件中唯一；`--create-section` 新增的自定义章节与三级及更深层小节同样可由 `--section` 寻址（标题须唯一，重名时用 `父 > 子` 完整路径）。章节内格式由 CLI 生成，调用方只传值，不得手改其他章节。
 
 ### 通用头部（所有知识文件）
 
@@ -244,7 +261,7 @@ memroute --root <collection-root> route "<task-summary>" --workspace <workspace>
 
 - 只在已有可复用、可追溯、已确认的事实时创建；创建时不写空章节占位。
 - 核心章节（事实/约束/适用场景/前置条件/操作步骤/验证/回滚/依据）允许替换与删除（删除需 `--yes`，被 `@sha256` 指纹引用时需 `--force`）；`决策记录` 只追加；`依据` 默认只追加。
-- 修改核心章节用 `memroute update memory --topic <topic> --section <章节> --replace --from-file/--stdin --expected-hash <hex>`，防止误覆盖。
+- 修改核心章节用 `memroute update memory --topic <topic> --section <章节> --replace --from-file/--stdin --expected-hash <hex>`，防止误覆盖；`--replace` 的 body 不得包含标题行（CLI 会自动保留标题），否则报错并提示删除首行标题。
 
 ### `tasks/<task-name>/task.md`（L2，低频）
 

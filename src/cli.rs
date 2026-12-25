@@ -11,6 +11,12 @@ use serde::{Deserialize, Serialize};
 #[command(
     name = "memroute",
     version,
+    long_version = concat!(
+        env!("CARGO_PKG_VERSION"),
+        "+",
+        env!("MEMROUTE_GIT_SHA"),
+        env!("MEMROUTE_VERSION_SUFFIX")
+    ),
     about = "A portable local Tantivy knowledge router for agent workspaces"
 )]
 pub(crate) struct Cli {
@@ -63,6 +69,20 @@ pub(crate) enum Command {
     Review(ReviewArgs),
     /// Show index documents affected by a source path, plus dependent plans/tasks.
     Impact(ImpactArgs),
+    /// Show build provenance, collection layout, and index freshness.
+    Status(StatusArgs),
+    /// Assemble one-call context for a task (goal, dependencies, batches).
+    TaskContext(TaskContextArgs),
+    /// Report task closeout: batches, promotion candidates, feedback coverage.
+    FinishTask(FinishTaskArgs),
+    /// Print a prompt fragment for injecting into an agent session.
+    Prompt(PromptArgs),
+    /// Run a stdio MCP server so agent frameworks can call memroute as tools.
+    Mcp(McpArgs),
+    /// Manage agent task sessions (begin/end/list).
+    Session(SessionArgs),
+    /// Summarize `needs-ref` feedback as knowledge gaps.
+    Gaps(GapsArgs),
     /// Record how an agent or caller used the candidates from a prior route request.
     Feedback(FeedbackArgs),
     /// Analyze local execution records and report retrieval effectiveness metrics.
@@ -73,9 +93,9 @@ pub(crate) enum Command {
     Plan(PlanArgs),
     /// Create a knowledge item from the fixed section template.
     Create(CreateArgs),
-    /// Update a fixed section, append-only section, or dependency of a knowledge item.
+    /// Update a section (fixed, custom, or nested), append-only section, or dependency of a knowledge item.
     Update(UpdateArgs),
-    /// Delete a knowledge item or section after showing its dependents.
+    /// Delete a knowledge item, or any section (fixed, custom, or nested), after showing its dependents.
     Delete(DeleteArgs),
     /// Maintain per-task batch progress in `tasks/<task>/batch.md`.
     Batch(BatchArgs),
@@ -281,10 +301,11 @@ pub(crate) enum UpdateCommand {
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Args, Clone, Debug, Default)]
 pub(crate) struct SectionUpdateArgs {
-    /// Fixed section title (see the knowledge file templates).
+    /// Section title: a fixed template section or any existing custom/nested heading.
     #[arg(long)]
     pub(crate) section: Option<String>,
-    /// Replace the section body with the supplied text (requires `--expected-hash`).
+    /// Replace the section body with the supplied text (fixed or custom; body
+    /// must not include the heading line; requires `--expected-hash`).
     #[arg(long, conflicts_with = "append")]
     pub(crate) replace: bool,
     /// Append the supplied text to the section body (only for append-only sections).
@@ -329,7 +350,7 @@ pub(crate) struct DeleteArgs {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum DeleteCommand {
-    /// Delete `memory/<topic>.md` or one of its sections.
+    /// Delete `memory/<topic>.md` or any of its sections (fixed, custom, or nested).
     Memory {
         #[arg(long)]
         workspace: String,
@@ -512,8 +533,11 @@ pub(crate) struct IndexArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct RouteArgs {
-    /// Natural-language task statement or compact task title.
-    pub(crate) query: String,
+    /// One or more natural-language query terms; they are joined with spaces in
+    /// order and treated as a single query. Supply them as separate positional
+    /// arguments or as one combined string.
+    #[arg(required = true, num_args = 1..)]
+    pub(crate) query: Vec<String>,
 
     /// Owning workspace (first) plus optional included workspaces; omit for all.
     #[arg(long)]
@@ -538,6 +562,15 @@ pub(crate) struct RouteArgs {
     /// Point-lookup mode: skip plan policy and dependency assembly.
     #[arg(long)]
     pub(crate) lookup: bool,
+
+    /// Associate this route with an open session (`session begin`).
+    #[arg(long)]
+    pub(crate) session: Option<String>,
+
+    /// Include section excerpts; `none` returns navigation-only candidates
+    /// (path, heading, lines) to save context tokens.
+    #[arg(long, value_enum, default_value_t = ExcerptMode::Full)]
+    pub(crate) excerpt: ExcerptMode,
 
     /// Maximum context chunks (plan mode policy: 3..=8; lookup mode: 1..=64).
     #[arg(long, default_value_t = 6)]
@@ -596,6 +629,76 @@ pub(crate) struct AuditArgs {
 }
 
 #[derive(Args, Debug)]
+pub(crate) struct StatusArgs {}
+
+#[derive(Args, Debug)]
+pub(crate) struct TaskContextArgs {
+    #[arg(long)]
+    pub(crate) workspace: String,
+    #[arg(long)]
+    pub(crate) task: String,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct FinishTaskArgs {
+    #[arg(long)]
+    pub(crate) workspace: String,
+    #[arg(long)]
+    pub(crate) task: String,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct PromptArgs {
+    #[arg(long)]
+    pub(crate) workspace: String,
+    #[arg(long)]
+    pub(crate) task: String,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct McpArgs {}
+
+#[derive(Args, Debug)]
+pub(crate) struct SessionArgs {
+    #[command(subcommand)]
+    pub(crate) command: SessionCommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum SessionCommand {
+    /// Open a session bound to a task.
+    Begin(SessionBeginArgs),
+    /// Close a session and report feedback coverage.
+    End(SessionEndArgs),
+    /// List sessions, newest first.
+    List(SessionListArgs),
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct SessionBeginArgs {
+    #[arg(long)]
+    pub(crate) workspace: String,
+    #[arg(long)]
+    pub(crate) task: String,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct SessionEndArgs {
+    #[arg(long)]
+    pub(crate) session: String,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct SessionListArgs {}
+
+#[derive(Args, Debug)]
+pub(crate) struct GapsArgs {
+    /// Restrict the report to one workspace.
+    #[arg(long)]
+    pub(crate) workspace: Option<String>,
+}
+
+#[derive(Args, Debug)]
 pub(crate) struct ReviewArgs {
     /// Workspace containing the task.
     #[arg(long)]
@@ -614,9 +717,14 @@ pub(crate) struct ImpactArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct FeedbackArgs {
-    /// Identifier returned by a prior `route` invocation.
+    /// Identifier returned by a prior `route` invocation. Optional when
+    /// `--session` closes out a whole session.
     #[arg(long)]
-    pub(crate) request_id: String,
+    pub(crate) request_id: Option<String>,
+
+    /// Close out an open session by applying an outcome to all unfed routes.
+    #[arg(long)]
+    pub(crate) session: Option<String>,
 
     /// Chunk reference: a `chunk_id`, a 1-based rank (`3`), or a field rank
     /// (`l1:3`, `l2:1`, `ref:2`; `l3:` is a deprecated alias of `ref:`).
@@ -782,6 +890,12 @@ impl KindArg {
             Self::ExternalAuthority => KIND_EXTERNAL_AUTHORITY,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub(crate) enum ExcerptMode {
+    Full,
+    None,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
