@@ -135,6 +135,18 @@ cargo install --path <memroute-repository> --force
 - `memroute session begin --workspace <ws> --task <t>` / `session end --session <id>` / `session list`：管理任务会话；`route --session <id>` 记录请求，`feedback --session <id> --outcome <outcome>` 一次回填会话内所有未反馈的路由。
 - `memroute gaps [--workspace <ws>]`：汇总 `needs-ref` 反馈为知识缺口，便于定向补充 Ref 或已确认知识。
 
+**推荐以 MCP server 方式供 Agent 使用**：把 memroute 注册到 Agent 框架的 MCP 配置，作为工具调用入口；本 skill 继续承担治理层（何时检索、如何判定 outcome、高风险核验、任务收口），两者互补。注册方式（stdio；`--root` 是全局参数，须置于 `mcp` 之前；框架通常需要绝对路径或可用的 `PATH` 解析）：
+
+```json
+{
+  "mcpServers": {
+    "memroute": { "command": "memroute", "args": ["--root", "<collection-root>", "mcp"] }
+  }
+}
+```
+
+工具自动发现、参数受 schema 约束、失败返回结构化诊断，且工具面与 CLI 同源、不会漂移。`feedback` 依赖本地事件日志，保持默认开启（`--event-log off` 会禁用 feedback）。
+
 知识写法建议：每个章节尽量自包含（一个段落能独立说明一个事实或步骤），避免跨章节的长指代；这样标题级 excerpt 与 `--excerpt none` 导航后回读原文都能获得完整语义。
 
 `--json` 模式下错误以 `{ "error": { code, message, available, fix_hint } }` 输出，Agent 可依据 `fix_hint` 自助恢复；同名 section 可用 `title@<line>` 行号后缀定位。

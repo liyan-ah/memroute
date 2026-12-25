@@ -19,6 +19,7 @@
 - [Collection layout](#collection-layout)
 - [Configuration](#configuration)
 - [Commands](#commands)
+- [MCP server](#mcp-server)
 - [Agent Skill](#agent-skill)
 - [Safety and privacy](#safety-and-privacy)
 - [Development](#development)
@@ -303,15 +304,32 @@ memroute --root "$COLLECTION_ROOT" analyze --workspace platform --json
 
 ## MCP server
 
-`memroute mcp` runs a stdio MCP (Model Context Protocol) server. The agent framework starts it once as a long-lived child process and speaks newline-delimited JSON-RPC 2.0 with it; it is not a system daemon. Tools mirror the CLI (`route`, `list`, `status`, `task-context`, `finish-task`, `prompt`, `feedback`, `audit`, `analyze`) and each call is dispatched to a `memroute --json <subcommand>` subprocess, so the governance rules and the CLI stay the single source of truth.
+`memroute mcp` runs a stdio MCP (Model Context Protocol) server. The agent framework starts it once as a long-lived child process and speaks newline-delimited JSON-RPC 2.0 with it; it is not a system daemon and exposes no network port. Tools mirror the CLI (`route`, `list`, `status`, `task-context`, `finish-task`, `prompt`, `feedback`, `audit`, `analyze`) and each call is dispatched to a `memroute --json <subcommand>` subprocess, so the governance rules and the CLI stay the single source of truth.
 
-```bash
-memroute --root "$COLLECTION_ROOT" mcp
-# or register it in the agent framework's MCP configuration:
-#   "mcpServers": { "memroute": { "command": "memroute", "args": ["mcp", "--root", "<collection-root>"] } }
+### Registering with an agent framework
+
+Install the CLI first (`cargo install --path "$MEMROUTE_REPOSITORY"`), then register the `memroute` binary as an MCP server in the framework's MCP configuration:
+
+```json
+{
+  "mcpServers": {
+    "memroute": {
+      "command": "memroute",
+      "args": ["--root", "<collection-root>", "mcp"]
+    }
+  }
+}
 ```
 
-The MCP surface is an additional entry point alongside the CLI; it does not replace shell usage.
+- `command` must resolve to the installed binary; frameworks that spawn stdio servers without a shell usually need an absolute path or a supported `PATH` lookup.
+- `--root` is a global option and must precede `mcp`; it is forwarded to every tool call so the server always targets the intended collection.
+- After saving the configuration, reload or restart the agent framework; the server connects automatically and its tools appear in the agent's tool list.
+
+### Recommended use
+
+Registering memroute as an MCP server is the recommended way for agents to call it: tools are discovered automatically, parameters are constrained by input schemas, failures return structured diagnostics, and the tool surface cannot drift from the CLI because it *is* the CLI. The Skill remains the governance layer for *when* and *how* to use the tools (task start, high-risk verification, the feedback contract, and task closeout); see [Agent Skill](#agent-skill).
+
+`feedback` requires the local event log. Keep event logging enabled (the default `.memroute/events.jsonl`) so route `request_id` values can be fed back; starting the server with `--event-log off` disables feedback. The MCP surface is an additional entry point alongside the CLI; it does not replace shell usage.
 
 ## Agent Skill
 
@@ -329,7 +347,7 @@ Load or register that directory in an Agent-Skill-compatible environment. The Sk
 - task-start, high-risk verification, audit, impact, and review workflows;
 - the requirement that commands invoke this checked-out repository through `Cargo.toml`, rather than relying on a machine-specific installation path.
 
-The Skill can be used as the governance layer for a collection while the `memroute` binary supplies local retrieval.
+The Skill can be used as the governance layer for a collection while the `memroute` binary supplies local retrieval. The two complement each other: the MCP server ([MCP server](#mcp-server)) is the recommended execution entry point for tool calls, while the Skill teaches the workflows and judgment rules that tool schemas cannot express.
 
 ## Safety and privacy
 
