@@ -27,7 +27,7 @@ use crate::{
         index::maybe_rebuild_index,
         plan::{check_plan_dependencies, delete_plan_state},
     },
-    config::{Config, require_workspace},
+    config::{Config, require_domain},
     dependency::{parse_declaration_lines, resolve_target},
     events::{EventLog, emit_command_invocation},
     manifest::read_manifest,
@@ -46,14 +46,14 @@ use crate::{
 const WRITE_EVENT_TYPE: &str = "knowledge_write";
 
 /// Content-free description of one knowledge write action. It records only
-/// the command, workspace, kind, hashed path, content hash, and action.
+/// the command, domain, kind, hashed path, content hash, and action.
 #[derive(Debug, Serialize)]
 pub(crate) struct KnowledgeWriteEvent {
     schema_version: u8,
     event_type: String,
     timestamp_epoch_millis: u64,
     command: String,
-    workspace: String,
+    domain: String,
     kind: String,
     path_hash: String,
     content_hash: String,
@@ -64,7 +64,7 @@ pub(crate) struct KnowledgeWriteEvent {
 pub(crate) struct WriteOutput {
     action: String,
     kind: String,
-    workspace: String,
+    domain: String,
     path: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     sections: Vec<String>,
@@ -80,7 +80,7 @@ pub(crate) struct WriteOutput {
 pub(crate) fn emit_write_event(
     event_log: Option<&EventLog>,
     command: &str,
-    workspace: &str,
+    domain: &str,
     kind: &str,
     path: &str,
     content: &str,
@@ -92,7 +92,7 @@ pub(crate) fn emit_write_event(
             event_type: WRITE_EVENT_TYPE.to_owned(),
             timestamp_epoch_millis: epoch_millis(),
             command: command.to_owned(),
-            workspace: workspace.to_owned(),
+            domain: domain.to_owned(),
             kind: kind.to_owned(),
             path_hash: value_fingerprint(path),
             content_hash: content_hash(content),
@@ -146,17 +146,17 @@ fn read_existing(path: &Path, what: &str) -> Result<String> {
         .with_context(|| format!("{what} does not exist or is unreadable: {}", path.display()))
 }
 
-fn relative_display(workspace_root: &Path, path: &Path) -> Result<String> {
-    Ok(relative_path(workspace_root, path)?)
+fn relative_display(domain_root: &Path, path: &Path) -> Result<String> {
+    Ok(relative_path(domain_root, path)?)
 }
 
-/// Validate name + dates and resolve a file locating helper for one workspace.
-fn workspace_root<'a>(
+/// Validate name + dates and resolve a file locating helper for one domain.
+fn domain_root<'a>(
     root: &Path,
     config: &'a Config,
     name: &str,
-) -> Result<(PathBuf, &'a crate::config::WorkspaceConfig)> {
-    let ws = require_workspace(config, name)?;
+) -> Result<(PathBuf, &'a crate::config::DomainConfig)> {
+    let ws = require_domain(config, name)?;
     Ok((root.join(&ws.path), ws))
 }
 
@@ -173,7 +173,7 @@ pub(crate) fn create_command(
     event_log: Option<&EventLog>,
 ) -> Result<()> {
     let started = Instant::now();
-    let (kind_name, workspace, relative, path, content, notes): (
+    let (kind_name, domain, relative, path, content, notes): (
         String,
         String,
         String,
@@ -182,7 +182,7 @@ pub(crate) fn create_command(
         Vec<String>,
     ) = match args.command {
         CreateCommand::Memory {
-            workspace,
+            domain,
             topic,
             kind,
             title,
@@ -205,9 +205,9 @@ pub(crate) fn create_command(
                 MemoryKindArg::StableFact => KnowledgeKind::MemoryStableFact,
                 MemoryKindArg::Runbook => KnowledgeKind::MemoryRunbook,
             };
-            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
-            let path = memory_path(&workspace_root, &topic);
-            let relative = relative_display(&workspace_root, &path)?;
+            let (domain_root, _) = domain_root(root, config, &domain)?;
+            let path = memory_path(&domain_root, &topic);
+            let relative = relative_display(&domain_root, &path)?;
             ensure_new_file(&path, "memory file")?;
             let header = render_header(
                 &HeaderInput {
@@ -224,7 +224,7 @@ pub(crate) fn create_command(
             write_file(&path, &content)?;
             (
                 "memory".to_owned(),
-                workspace,
+                domain,
                 relative,
                 path,
                 content,
@@ -232,7 +232,7 @@ pub(crate) fn create_command(
             )
         }
         CreateCommand::Task {
-            workspace,
+            domain,
             task,
             title,
             scope,
@@ -246,9 +246,9 @@ pub(crate) fn create_command(
             if let Some(verified_at) = &verified_at {
                 validate_date("--verified-at", verified_at)?;
             }
-            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
-            let path = task_path(&workspace_root, &task);
-            let relative = relative_display(&workspace_root, &path)?;
+            let (domain_root, _) = domain_root(root, config, &domain)?;
+            let path = task_path(&domain_root, &task);
+            let relative = relative_display(&domain_root, &path)?;
             ensure_new_file(&path, "task file")?;
             let extra = risk.map_or_else(Vec::new, |risk| {
                 vec![("风险边界".to_owned(), format!("{risk:?}").to_lowercase())]
@@ -269,11 +269,11 @@ pub(crate) fn create_command(
                 content = set_initial_section(&content, "目标", &goal)?;
             }
             write_file(&path, &content)?;
-            fs::create_dir_all(task_scripts_dir(&workspace_root, &task))
+            fs::create_dir_all(task_scripts_dir(&domain_root, &task))
                 .with_context(|| format!("create scripts directory for task `{task}`"))?;
             let mut notes = vec![format!("created scripts/{task}/")];
             if with_batch {
-                let batch = batch_path(&workspace_root, &task);
+                let batch = batch_path(&domain_root, &task);
                 if !batch.exists() {
                     write_file(
                         &batch,
@@ -282,10 +282,10 @@ pub(crate) fn create_command(
                     notes.push(format!("created tasks/{task}/batch.md with 批次 1"));
                 }
             }
-            ("task".to_owned(), workspace, relative, path, content, notes)
+            ("task".to_owned(), domain, relative, path, content, notes)
         }
         CreateCommand::Plan {
-            workspace,
+            domain,
             scenario,
             title,
             scope,
@@ -297,9 +297,9 @@ pub(crate) fn create_command(
             if let Some(verified_at) = &verified_at {
                 validate_date("--verified-at", verified_at)?;
             }
-            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
-            let path = plan_path(&workspace_root, &scenario);
-            let relative = relative_display(&workspace_root, &path)?;
+            let (domain_root, _) = domain_root(root, config, &domain)?;
+            let path = plan_path(&domain_root, &scenario);
+            let relative = relative_display(&domain_root, &path)?;
             ensure_new_file(&path, "plan file")?;
             let header = render_header(
                 &HeaderInput {
@@ -319,7 +319,7 @@ pub(crate) fn create_command(
             write_file(&path, &content)?;
             (
                 "plan".to_owned(),
-                workspace,
+                domain,
                 relative,
                 path,
                 content,
@@ -330,7 +330,7 @@ pub(crate) fn create_command(
             )
         }
         CreateCommand::Ref {
-            workspace,
+            domain,
             name,
             title,
             location,
@@ -349,9 +349,9 @@ pub(crate) fn create_command(
             if let Some(verified_at) = &verified_at {
                 validate_date("--verified-at", verified_at)?;
             }
-            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
-            let path = reference_path(&workspace_root, &name);
-            let relative = relative_display(&workspace_root, &path)?;
+            let (domain_root, _) = domain_root(root, config, &domain)?;
+            let path = reference_path(&domain_root, &name);
+            let relative = relative_display(&domain_root, &path)?;
             ensure_new_file(&path, "reference file")?;
             let header = render_header(
                 &HeaderInput {
@@ -385,7 +385,7 @@ pub(crate) fn create_command(
             write_file(&path, &content)?;
             (
                 "ref".to_owned(),
-                workspace,
+                domain,
                 relative,
                 path,
                 content,
@@ -397,24 +397,24 @@ pub(crate) fn create_command(
     let outcome = maybe_rebuild_index(root, config)?;
     let manifest = read_manifest(&root.join(&config.manifest_path))?;
     emit_write_event(
-        event_log, "create", &workspace, &kind_name, &relative, &content, "create",
+        event_log, "create", &domain, &kind_name, &relative, &content, "create",
     )?;
     emit_command_invocation(
         event_log,
         "create",
         started,
         &manifest,
-        Some(workspace.clone()),
+        Some(domain.clone()),
         Some(1),
     )?;
     let mut notes = notes;
     notes.push(format!(
-        "Confirm indexing with `memroute list --workspace {workspace} --json`."
+        "Confirm indexing with `memroute list --domain {domain} --json`."
     ));
     print_output(&WriteOutput {
         action: "created".to_owned(),
         kind: kind_name,
-        workspace,
+        domain,
         path: relative,
         sections: Vec::new(),
         content_hash: Some(content_hash(&content)),
@@ -671,7 +671,7 @@ fn apply_dependency_update(
     kind: KnowledgeKind,
     content: &mut String,
     args: &crate::cli::DependencyUpdateArgs,
-    workspace_root: &Path,
+    domain_root: &Path,
     notes: &mut Vec<String>,
 ) -> Result<Option<String>> {
     if args.add_dep.is_empty() && args.remove_dep.is_empty() {
@@ -697,7 +697,7 @@ fn apply_dependency_update(
     }
     for (index, raw) in args.add_dep.iter().enumerate() {
         let expected = if args.pin {
-            Some(pin_hash(workspace_root, raw)?)
+            Some(pin_hash(domain_root, raw)?)
         } else {
             None
         };
@@ -732,11 +732,11 @@ fn apply_dependency_update(
 }
 
 /// Compute the current `@sha256:<hex>` of a dependency target's section body.
-fn pin_hash(workspace_root: &Path, raw: &str) -> Result<String> {
+fn pin_hash(domain_root: &Path, raw: &str) -> Result<String> {
     let target = raw.trim();
     let target = target.split_once(':').map_or(target, |(_, rest)| rest);
     let target = target.split_once('@').map_or(target, |(head, _)| head);
-    let resolved = resolve_target(workspace_root, target.trim());
+    let resolved = resolve_target(domain_root, target.trim());
     if !resolved.exists || (resolved.heading_requested && !resolved.heading_found) {
         bail!("cannot pin dependency `{raw}`: target does not resolve");
     }
@@ -754,9 +754,9 @@ pub(crate) fn update_command(
     event_log: Option<&EventLog>,
 ) -> Result<()> {
     let started = Instant::now();
-    let (kind_name, workspace, relative, path, outcome) = match args.command {
+    let (kind_name, domain, relative, path, outcome) = match args.command {
         UpdateCommand::Memory {
-            workspace,
+            domain,
             topic,
             section,
             title,
@@ -766,9 +766,9 @@ pub(crate) fn update_command(
             canonical,
         } => {
             validate_name("--topic", &topic)?;
-            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
-            let path = memory_path(&workspace_root, &topic);
-            let relative = relative_display(&workspace_root, &path)?;
+            let (domain_root, _) = domain_root(root, config, &domain)?;
+            let path = memory_path(&domain_root, &topic);
+            let relative = relative_display(&domain_root, &path)?;
             let original = read_existing(&path, "memory file")?;
             let kind = memory_kind_of(&original);
             let mut content = original;
@@ -790,10 +790,10 @@ pub(crate) fn update_command(
                 sections,
                 notes: Vec::new(),
             };
-            ("memory".to_owned(), workspace, relative, path, outcome)
+            ("memory".to_owned(), domain, relative, path, outcome)
         }
         UpdateCommand::Task {
-            workspace,
+            domain,
             task,
             section,
             dep,
@@ -805,9 +805,9 @@ pub(crate) fn update_command(
             canonical,
         } => {
             validate_name("--task", &task)?;
-            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
-            let path = task_path(&workspace_root, &task);
-            let relative = relative_display(&workspace_root, &path)?;
+            let (domain_root, _) = domain_root(root, config, &domain)?;
+            let path = task_path(&domain_root, &task);
+            let relative = relative_display(&domain_root, &path)?;
             let original = read_existing(&path, "task file")?;
             let mut content = original;
             let mut sections = Vec::new();
@@ -829,7 +829,7 @@ pub(crate) fn update_command(
                 KnowledgeKind::Task,
                 &mut content,
                 &dep,
-                &workspace_root,
+                &domain_root,
                 &mut notes,
             )? {
                 sections.push(label);
@@ -850,7 +850,7 @@ pub(crate) fn update_command(
             }
             (
                 "task".to_owned(),
-                workspace,
+                domain,
                 relative,
                 path,
                 UpdateOutcome {
@@ -861,7 +861,7 @@ pub(crate) fn update_command(
             )
         }
         UpdateCommand::Plan {
-            workspace,
+            domain,
             scenario,
             section,
             dep,
@@ -872,9 +872,9 @@ pub(crate) fn update_command(
             canonical,
         } => {
             validate_name("--scenario", &scenario)?;
-            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
-            let path = plan_path(&workspace_root, &scenario);
-            let relative = relative_display(&workspace_root, &path)?;
+            let (domain_root, _) = domain_root(root, config, &domain)?;
+            let path = plan_path(&domain_root, &scenario);
+            let relative = relative_display(&domain_root, &path)?;
             let original = read_existing(&path, "plan file")?;
             let mut content = original;
             let mut sections = Vec::new();
@@ -896,16 +896,16 @@ pub(crate) fn update_command(
                 KnowledgeKind::Plan,
                 &mut content,
                 &dep,
-                &workspace_root,
+                &domain_root,
                 &mut notes,
             )? {
                 sections.push(label);
-                let check = check_plan_dependencies(root, config, &workspace, &scenario, &content)?;
+                let check = check_plan_dependencies(root, config, &domain, &scenario, &content)?;
                 notes.push(format!("plan check: {}", check.status));
             }
             (
                 "plan".to_owned(),
-                workspace,
+                domain,
                 relative,
                 path,
                 UpdateOutcome {
@@ -916,7 +916,7 @@ pub(crate) fn update_command(
             )
         }
         UpdateCommand::Ref {
-            workspace,
+            domain,
             name,
             section,
             location,
@@ -928,9 +928,9 @@ pub(crate) fn update_command(
             canonical,
         } => {
             validate_name("--ref", &name)?;
-            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
-            let path = reference_path(&workspace_root, &name);
-            let relative = relative_display(&workspace_root, &path)?;
+            let (domain_root, _) = domain_root(root, config, &domain)?;
+            let path = reference_path(&domain_root, &name);
+            let relative = relative_display(&domain_root, &path)?;
             let original = read_existing(&path, "reference file")?;
             let mut content = original;
             let mut sections = Vec::new();
@@ -961,7 +961,7 @@ pub(crate) fn update_command(
                 sections,
                 notes: Vec::new(),
             };
-            ("ref".to_owned(), workspace, relative, path, outcome)
+            ("ref".to_owned(), domain, relative, path, outcome)
         }
     };
     if outcome.sections.is_empty() {
@@ -975,7 +975,7 @@ pub(crate) fn update_command(
     emit_write_event(
         event_log,
         "update",
-        &workspace,
+        &domain,
         &kind_name,
         &relative,
         &outcome.content,
@@ -986,18 +986,18 @@ pub(crate) fn update_command(
         "update",
         started,
         &manifest,
-        Some(workspace.clone()),
+        Some(domain.clone()),
         Some(outcome.sections.len()),
     )?;
     let mut notes = outcome.notes;
     notes.push(
-        "Run `memroute impact <workspace>/<path> --json` to see affected chunks, and `memroute audit --fingerprints --json` if the section is a dependency target."
+        "Run `memroute impact <domain>/<path> --json` to see affected chunks, and `memroute audit --fingerprints --json` if the section is a dependency target."
             .to_owned(),
     );
     print_output(&WriteOutput {
         action: "updated".to_owned(),
         kind: kind_name,
-        workspace,
+        domain,
         path: relative,
         sections: outcome.sections,
         content_hash: Some(content_hash(&outcome.content)),
@@ -1065,7 +1065,7 @@ mod tests {
 /// A document that references a knowledge target (for delete impact).
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct DependentRef {
-    workspace: String,
+    domain: String,
     declared_by: String,
     target: String,
     level: String,
@@ -1079,7 +1079,7 @@ pub(crate) struct DependentRef {
 pub(crate) struct DeleteOutput {
     action: String,
     kind: String,
-    workspace: String,
+    domain: String,
     path: String,
     dry_run: bool,
     /// Files or sections removed (or planned, with `--dry-run`).
@@ -1092,8 +1092,8 @@ pub(crate) struct DeleteOutput {
     notes: Vec<String>,
 }
 
-/// Scan all indexed workspace documents for dependency declarations that point
-/// at `target_paths` (relative workspace paths).
+/// Scan all indexed domain documents for dependency declarations that point
+/// at `target_paths` (relative domain paths).
 fn find_dependents(
     root: &Path,
     config: &Config,
@@ -1102,11 +1102,11 @@ fn find_dependents(
     let sources = crate::source::collect_sources(root, config)?;
     let mut dependents = Vec::new();
     for source in sources {
-        let Ok(workspace) = crate::config::workspace_for_path(root, config, &source) else {
+        let Ok(domain) = crate::config::domain_for_path(root, config, &source) else {
             continue;
         };
-        let workspace_root = root.join(&workspace.path);
-        let Ok(relative) = relative_path(&workspace_root, &source) else {
+        let domain_root = root.join(&domain.path);
+        let Ok(relative) = relative_path(&domain_root, &source) else {
             continue;
         };
         let Ok(content) = fs::read_to_string(&source) else {
@@ -1120,7 +1120,7 @@ fn find_dependents(
                 .map_or(declaration.decl.target.as_str(), |(path, _)| path);
             if target_paths.iter().any(|target| target == declaration_path) {
                 dependents.push(DependentRef {
-                    workspace: workspace.name.clone(),
+                    domain: domain.name.clone(),
                     declared_by: relative.clone(),
                     target: declaration.decl.target.clone(),
                     level: declaration.decl.level.clone(),
@@ -1170,7 +1170,7 @@ fn delete_section_from_file(
 #[allow(clippy::too_many_arguments)]
 fn print_delete(
     kind: &str,
-    workspace: &str,
+    domain: &str,
     relative: &str,
     dry_run: bool,
     targets: Vec<String>,
@@ -1196,7 +1196,7 @@ fn print_delete(
     print_output(&DeleteOutput {
         action: if dry_run { "would_delete" } else { "deleted" }.to_owned(),
         kind: kind.to_owned(),
-        workspace: workspace.to_owned(),
+        domain: domain.to_owned(),
         path: relative.to_owned(),
         dry_run,
         targets,
@@ -1215,7 +1215,7 @@ fn finish_delete(
     event_log: Option<&EventLog>,
     started: Instant,
     kind: &str,
-    workspace: &str,
+    domain: &str,
     relative: &str,
     targets: Vec<String>,
     dependents: Vec<DependentRef>,
@@ -1224,13 +1224,13 @@ fn finish_delete(
 ) -> Result<()> {
     let index_outcome = maybe_rebuild_index(root, config)?;
     let manifest = read_manifest(&root.join(&config.manifest_path))?;
-    emit_write_event(event_log, "delete", workspace, kind, relative, "", "delete")?;
+    emit_write_event(event_log, "delete", domain, kind, relative, "", "delete")?;
     emit_command_invocation(
         event_log,
         "delete",
         started,
         &manifest,
-        Some(workspace.to_owned()),
+        Some(domain.to_owned()),
         Some(targets.len()),
     )?;
     if !dependents.is_empty() {
@@ -1242,7 +1242,7 @@ fn finish_delete(
     print_output(&DeleteOutput {
         action: "deleted".to_owned(),
         kind: kind.to_owned(),
-        workspace: workspace.to_owned(),
+        domain: domain.to_owned(),
         path: relative.to_owned(),
         dry_run: false,
         targets,
@@ -1268,7 +1268,7 @@ pub(crate) fn delete_command(
     let started = Instant::now();
     match args.command {
         DeleteCommand::Memory {
-            workspace,
+            domain,
             topic,
             section,
             dry_run,
@@ -1276,9 +1276,9 @@ pub(crate) fn delete_command(
             force,
         } => {
             validate_name("--topic", &topic)?;
-            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
-            let path = memory_path(&workspace_root, &topic);
-            let relative = relative_display(&workspace_root, &path)?;
+            let (domain_root, _) = domain_root(root, config, &domain)?;
+            let path = memory_path(&domain_root, &topic);
+            let relative = relative_display(&domain_root, &path)?;
             let content = read_existing(&path, "memory file")?;
             let kind = memory_kind_of(&content);
             let mut dependents = find_dependents(root, config, std::slice::from_ref(&relative))?;
@@ -1309,7 +1309,7 @@ pub(crate) fn delete_command(
             if dry_run {
                 return print_delete(
                     "memory",
-                    &workspace,
+                    &domain,
                     &relative,
                     true,
                     targets,
@@ -1333,7 +1333,7 @@ pub(crate) fn delete_command(
                 event_log,
                 started,
                 "memory",
-                &workspace,
+                &domain,
                 &relative,
                 targets,
                 dependents,
@@ -1342,7 +1342,7 @@ pub(crate) fn delete_command(
             )
         }
         DeleteCommand::Task {
-            workspace,
+            domain,
             task,
             dry_run,
             yes,
@@ -1351,11 +1351,11 @@ pub(crate) fn delete_command(
             with_scripts,
         } => {
             validate_name("--task", &task)?;
-            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
-            let path = task_path(&workspace_root, &task);
-            let relative = relative_display(&workspace_root, &path)?;
-            let batch = batch_path(&workspace_root, &task);
-            let scripts = task_scripts_dir(&workspace_root, &task);
+            let (domain_root, _) = domain_root(root, config, &domain)?;
+            let path = task_path(&domain_root, &task);
+            let relative = relative_display(&domain_root, &path)?;
+            let batch = batch_path(&domain_root, &task);
+            let scripts = task_scripts_dir(&domain_root, &task);
             let has_task_file = path.is_file();
             let has_batch = with_batch && batch.is_file();
             let has_scripts = with_scripts && scripts.is_dir();
@@ -1367,10 +1367,10 @@ pub(crate) fn delete_command(
                 target_paths.push(relative.clone());
             }
             if has_batch {
-                target_paths.push(relative_display(&workspace_root, &batch)?);
+                target_paths.push(relative_display(&domain_root, &batch)?);
             }
             if has_scripts {
-                target_paths.push(relative_display(&workspace_root, &scripts)?);
+                target_paths.push(relative_display(&domain_root, &scripts)?);
             }
             let dependents = if has_task_file {
                 find_dependents(root, config, std::slice::from_ref(&relative))?
@@ -1380,7 +1380,7 @@ pub(crate) fn delete_command(
             if dry_run {
                 return print_delete(
                     "task",
-                    &workspace,
+                    &domain,
                     &relative,
                     true,
                     target_paths,
@@ -1400,12 +1400,12 @@ pub(crate) fn delete_command(
             }
             if has_batch {
                 fs::remove_file(&batch).with_context(|| format!("remove {}", batch.display()))?;
-                targets.push(relative_display(&workspace_root, &batch)?);
+                targets.push(relative_display(&domain_root, &batch)?);
             }
             if has_scripts {
                 fs::remove_dir_all(&scripts)
                     .with_context(|| format!("remove {}", scripts.display()))?;
-                targets.push(relative_display(&workspace_root, &scripts)?);
+                targets.push(relative_display(&domain_root, &scripts)?);
             }
             if let Some(dir) = path.parent() {
                 let _ = fs::remove_dir(dir);
@@ -1416,7 +1416,7 @@ pub(crate) fn delete_command(
                 event_log,
                 started,
                 "task",
-                &workspace,
+                &domain,
                 &relative,
                 targets,
                 dependents,
@@ -1425,21 +1425,21 @@ pub(crate) fn delete_command(
             )
         }
         DeleteCommand::Plan {
-            workspace,
+            domain,
             scenario,
             dry_run,
             yes,
             force,
         } => {
             validate_name("--scenario", &scenario)?;
-            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
-            let path = plan_path(&workspace_root, &scenario);
-            let relative = relative_display(&workspace_root, &path)?;
+            let (domain_root, _) = domain_root(root, config, &domain)?;
+            let path = plan_path(&domain_root, &scenario);
+            let relative = relative_display(&domain_root, &path)?;
             read_existing(&path, "plan file")?;
             let dependents = find_dependents(root, config, std::slice::from_ref(&relative))?;
             if dry_run {
                 let has_state =
-                    crate::commands::plan::load_plan_state(root, &workspace, &scenario).is_some();
+                    crate::commands::plan::load_plan_state(root, &domain, &scenario).is_some();
                 let notes = vec![if has_state {
                     "plan-state snapshot will be removed".to_owned()
                 } else {
@@ -1447,7 +1447,7 @@ pub(crate) fn delete_command(
                 }];
                 return print_delete(
                     "plan",
-                    &workspace,
+                    &domain,
                     &relative,
                     true,
                     vec![relative.clone()],
@@ -1464,14 +1464,14 @@ pub(crate) fn delete_command(
             if let Some(parent) = path.parent() {
                 let _ = fs::remove_dir(parent);
             }
-            delete_plan_state(root, &workspace, &scenario)?;
+            delete_plan_state(root, &domain, &scenario)?;
             finish_delete(
                 root,
                 config,
                 event_log,
                 started,
                 "plan",
-                &workspace,
+                &domain,
                 &relative,
                 vec![relative.clone()],
                 dependents,
@@ -1480,22 +1480,22 @@ pub(crate) fn delete_command(
             )
         }
         DeleteCommand::Ref {
-            workspace,
+            domain,
             name,
             dry_run,
             yes,
             force,
         } => {
             validate_name("--ref", &name)?;
-            let (workspace_root, _) = workspace_root(root, config, &workspace)?;
-            let path = reference_path(&workspace_root, &name);
-            let relative = relative_display(&workspace_root, &path)?;
+            let (domain_root, _) = domain_root(root, config, &domain)?;
+            let path = reference_path(&domain_root, &name);
+            let relative = relative_display(&domain_root, &path)?;
             read_existing(&path, "reference file")?;
             let dependents = find_dependents(root, config, std::slice::from_ref(&relative))?;
             if dry_run {
                 return print_delete(
                     "ref",
-                    &workspace,
+                    &domain,
                     &relative,
                     true,
                     vec![relative.clone()],
@@ -1515,7 +1515,7 @@ pub(crate) fn delete_command(
                 event_log,
                 started,
                 "ref",
-                &workspace,
+                &domain,
                 &relative,
                 vec![relative.clone()],
                 dependents,

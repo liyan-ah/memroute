@@ -186,7 +186,8 @@ fn run_command(
         command.arg("--root").arg(root);
     }
     command.args(args);
-    let run_error = |error: std::io::Error| RpcError::new(-32000, format!("failed to run memroute: {error}"));
+    let run_error =
+        |error: std::io::Error| RpcError::new(-32000, format!("failed to run memroute: {error}"));
     if let Some(body) = stdin_body {
         command.stdin(std::process::Stdio::piped());
         command.stdout(std::process::Stdio::piped());
@@ -259,13 +260,7 @@ fn require_action(arguments: &Value, tool: &str, allowed: &str) -> Result<String
 // `write` maps one op enum onto the CLI's many write subcommands; one readable
 // match beats fragmenting the dispatch across helpers.
 #[allow(clippy::too_many_lines)]
-// `write` maps one op enum onto the CLI's many write subcommands; one readable
-// match beats fragmenting the dispatch across helpers.
-#[allow(clippy::too_many_lines)]
-fn build_args(
-    name: &str,
-    arguments: &Value,
-) -> Result<(Vec<String>, Option<String>), RpcError> {
+fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<String>), RpcError> {
     let mut args = Vec::new();
     let mut stdin_body: Option<String> = None;
     match name {
@@ -276,7 +271,7 @@ fn build_args(
                 .ok_or_else(|| RpcError::new(-32602, "route requires a string `query`"))?;
             args.push("route".to_owned());
             args.push(query.to_owned());
-            push_repeated(&mut args, "--workspace", arguments.get("workspace"));
+            push_repeated(&mut args, "--domain", arguments.get("domain"));
             push_optional(&mut args, "--intent", arguments.get("intent"));
             push_repeated(&mut args, "--entity", arguments.get("entities"));
             push_optional(&mut args, "--environment", arguments.get("environment"));
@@ -287,7 +282,7 @@ fn build_args(
         }
         "list" => {
             args.push("list".to_owned());
-            push_optional(&mut args, "--workspace", arguments.get("workspace"));
+            push_optional(&mut args, "--domain", arguments.get("domain"));
             push_optional(&mut args, "--kind", arguments.get("kind"));
             push_flag(&mut args, "--detail", arguments.get("detail"));
             push_flag(&mut args, "--paths-only", arguments.get("paths_only"));
@@ -298,17 +293,17 @@ fn build_args(
         "status" => args.push("status".to_owned()),
         "task-context" => {
             args.push("task-context".to_owned());
-            push_optional(&mut args, "--workspace", arguments.get("workspace"));
+            push_optional(&mut args, "--domain", arguments.get("domain"));
             push_optional(&mut args, "--task", arguments.get("task"));
         }
         "finish-task" => {
             args.push("finish-task".to_owned());
-            push_optional(&mut args, "--workspace", arguments.get("workspace"));
+            push_optional(&mut args, "--domain", arguments.get("domain"));
             push_optional(&mut args, "--task", arguments.get("task"));
         }
         "prompt" => {
             args.push("prompt".to_owned());
-            push_optional(&mut args, "--workspace", arguments.get("workspace"));
+            push_optional(&mut args, "--domain", arguments.get("domain"));
             push_optional(&mut args, "--task", arguments.get("task"));
         }
         "feedback" => {
@@ -330,18 +325,15 @@ fn build_args(
         }
         "analyze" => {
             args.push("analyze".to_owned());
-            push_optional(&mut args, "--workspace", arguments.get("workspace"));
+            push_optional(&mut args, "--domain", arguments.get("domain"));
         }
         "write" => {
-            let op = arguments
-                .get("op")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    RpcError::new(
-                        -32602,
-                        "write requires `op` (create|update|delete|batch|index|vocab|plan|session)",
-                    )
-                })?;
+            let op = arguments.get("op").and_then(Value::as_str).ok_or_else(|| {
+                RpcError::new(
+                    -32602,
+                    "write requires `op` (create|update|delete|batch|index|vocab|plan|session)",
+                )
+            })?;
             match op {
                 "create" | "update" | "delete" | "batch" | "index" | "vocab" | "plan"
                 | "session" => {}
@@ -360,7 +352,7 @@ fn build_args(
                 "session" => {
                     let action = require_action(arguments, "write session", "begin|end|list")?;
                     args.push(action);
-                    push_optional(&mut args, "--workspace", arguments.get("workspace"));
+                    push_optional(&mut args, "--domain", arguments.get("domain"));
                     push_optional(&mut args, "--task", arguments.get("task"));
                     push_optional(&mut args, "--session", arguments.get("session"));
                 }
@@ -373,7 +365,7 @@ fn build_args(
                     args.push(action);
                     push_optional(&mut args, "--kind", arguments.get("vocab_kind"));
                     push_optional(&mut args, "--source", arguments.get("source"));
-                    push_optional(&mut args, "--workspace", arguments.get("workspace"));
+                    push_optional(&mut args, "--domain", arguments.get("domain"));
                     push_flag(&mut args, "--oneway", arguments.get("oneway"));
                     push_positional_list(&mut args, arguments.get("terms"));
                     push_positional(&mut args, arguments.get("path"));
@@ -382,20 +374,23 @@ fn build_args(
                     let action = require_action(arguments, "write plan", "check|rebind")?;
                     args.push(action);
                     push_positional(&mut args, arguments.get("scenario"));
-                    push_optional(&mut args, "--workspace", arguments.get("workspace"));
+                    push_optional(&mut args, "--domain", arguments.get("domain"));
                     push_optional(&mut args, "--dep", arguments.get("dep"));
                     push_optional(&mut args, "--to", arguments.get("to"));
                     push_optional(&mut args, "--reason", arguments.get("reason"));
                 }
                 "create" | "update" | "delete" => {
-                    let kind = arguments.get("kind").and_then(Value::as_str).ok_or_else(|| {
-                        RpcError::new(
-                            -32602,
-                            format!("write {op} requires `kind` (memory|task|plan|ref)"),
-                        )
-                    })?;
+                    let kind = arguments
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            RpcError::new(
+                                -32602,
+                                format!("write {op} requires `kind` (memory|task|plan|ref)"),
+                            )
+                        })?;
                     args.push(kind.to_owned());
-                    push_optional(&mut args, "--workspace", arguments.get("workspace"));
+                    push_optional(&mut args, "--domain", arguments.get("domain"));
                     push_optional(&mut args, "--topic", arguments.get("topic"));
                     push_optional(&mut args, "--task", arguments.get("task"));
                     push_optional(&mut args, "--scenario", arguments.get("scenario"));
@@ -409,11 +404,17 @@ fn build_args(
                         push_optional(&mut args, "--section", arguments.get("section"));
                         push_flag(&mut args, "--replace", arguments.get("replace"));
                         push_flag(&mut args, "--append", arguments.get("append"));
-                        push_flag(&mut args, "--create-section", arguments.get("create_section"));
+                        push_flag(
+                            &mut args,
+                            "--create-section",
+                            arguments.get("create_section"),
+                        );
                         push_optional(&mut args, "--expected-hash", arguments.get("expected_hash"));
                         push_optional(&mut args, "--from-file", arguments.get("from_file"));
-                        stdin_body =
-                            arguments.get("body").and_then(Value::as_str).map(str::to_owned);
+                        stdin_body = arguments
+                            .get("body")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
                         if stdin_body.is_some() {
                             args.push("--stdin".to_owned());
                         }
@@ -455,7 +456,7 @@ fn build_args(
                         "add|finish|update|append|list|remove",
                     )?;
                     args.push(action);
-                    push_optional(&mut args, "--workspace", arguments.get("workspace"));
+                    push_optional(&mut args, "--domain", arguments.get("domain"));
                     push_optional(&mut args, "--task", arguments.get("task"));
                     push_optional(&mut args, "--batch", arguments.get("batch"));
                     push_optional(&mut args, "--title", arguments.get("title"));
@@ -473,7 +474,7 @@ fn build_args(
         }
         "review" => {
             args.push("review".to_owned());
-            push_optional(&mut args, "--workspace", arguments.get("workspace"));
+            push_optional(&mut args, "--domain", arguments.get("domain"));
             push_optional(&mut args, "--task", arguments.get("task"));
         }
         "impact" => {
@@ -482,7 +483,7 @@ fn build_args(
         }
         "gaps" => {
             args.push("gaps".to_owned());
-            push_optional(&mut args, "--workspace", arguments.get("workspace"));
+            push_optional(&mut args, "--domain", arguments.get("domain"));
         }
         other => {
             return Err(RpcError::new(
@@ -526,7 +527,7 @@ fn tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "query": string_property("Natural-language query terms"),
-                    "workspace": string_array_property("Workspaces to search; omit for all"),
+                    "domain": string_array_property("Domains to search; omit for all"),
                     "intent": string_property("Task action: create, investigate, migrate, validate, retire"),
                     "entities": string_array_property("Protected entity terms to focus the search"),
                     "environment": string_property("Environment value such as production"),
@@ -544,7 +545,7 @@ fn tool_definitions() -> Vec<Value> {
             &json!({
                 "type": "object",
                 "properties": {
-                    "workspace": string_property("Workspace to list"),
+                    "domain": string_property("Domain to list"),
                     "kind": { "type": "string", "enum": ["route", "stable_fact", "runbook", "task_experience", "plan", "external_authority"] },
                     "target": string_property("Optional path or path#heading target"),
                     "detail": { "type": "boolean" },
@@ -554,7 +555,7 @@ fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             "status",
-            "Show build provenance, collection layout, and index freshness.",
+            "Show build provenance, workspace layout, and index freshness.",
             &json!({ "type": "object", "properties": {} }),
         ),
         tool(
@@ -563,10 +564,10 @@ fn tool_definitions() -> Vec<Value> {
             &json!({
                 "type": "object",
                 "properties": {
-                    "workspace": string_property("Workspace name"),
+                    "domain": string_property("Domain name"),
                     "task": string_property("Task name")
                 },
-                "required": ["workspace", "task"]
+                "required": ["domain", "task"]
             }),
         ),
         tool(
@@ -575,10 +576,10 @@ fn tool_definitions() -> Vec<Value> {
             &json!({
                 "type": "object",
                 "properties": {
-                    "workspace": string_property("Workspace name"),
+                    "domain": string_property("Domain name"),
                     "task": string_property("Task name")
                 },
-                "required": ["workspace", "task"]
+                "required": ["domain", "task"]
             }),
         ),
         tool(
@@ -587,10 +588,10 @@ fn tool_definitions() -> Vec<Value> {
             &json!({
                 "type": "object",
                 "properties": {
-                    "workspace": string_property("Workspace name"),
+                    "domain": string_property("Domain name"),
                     "task": string_property("Task name")
                 },
-                "required": ["workspace", "task"]
+                "required": ["domain", "task"]
             }),
         ),
         tool(
@@ -625,7 +626,7 @@ fn tool_definitions() -> Vec<Value> {
             &json!({
                 "type": "object",
                 "properties": {
-                    "workspace": string_property("Restrict to one workspace")
+                    "domain": string_property("Restrict to one domain")
                 }
             }),
         ),
@@ -635,10 +636,10 @@ fn tool_definitions() -> Vec<Value> {
             &json!({
                 "type": "object",
                 "properties": {
-                    "workspace": string_property("Workspace name"),
+                    "domain": string_property("Domain name"),
                     "task": string_property("Task name")
                 },
-                "required": ["workspace", "task"]
+                "required": ["domain", "task"]
             }),
         ),
         tool(
@@ -647,18 +648,18 @@ fn tool_definitions() -> Vec<Value> {
             &json!({
                 "type": "object",
                 "properties": {
-                    "path": string_property("Relative source path, optionally <workspace>-prefixed")
+                    "path": string_property("Relative source path, optionally <domain>-prefixed")
                 },
                 "required": ["path"]
             }),
         ),
         tool(
             "gaps",
-            "Summarize needs-ref feedback into knowledge gaps for a workspace.",
+            "Summarize needs-ref feedback into knowledge gaps for a domain.",
             &json!({
                 "type": "object",
                 "properties": {
-                    "workspace": string_property("Restrict to one workspace")
+                    "domain": string_property("Restrict to one domain")
                 }
             }),
         ),
@@ -671,7 +672,7 @@ fn tool_definitions() -> Vec<Value> {
                     "op": { "type": "string", "enum": ["create", "update", "delete", "batch", "index", "vocab", "plan", "session"] },
                     "kind": string_property("create/update/delete only: memory|task|plan|ref"),
                     "action": string_property("batch: add|finish|update|append|list|remove; vocab: list|add|remove|stats|export|import; plan: check|rebind; session: begin|end|list"),
-                    "workspace": string_property("Target workspace"),
+                    "domain": string_property("Target domain"),
                     "topic": string_property("memory topic"),
                     "task": string_property("Task name"),
                     "scenario": string_property("Plan scenario"),

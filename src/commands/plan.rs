@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     cli::{PlanArgs, PlanCommand},
-    config::{Config, INDEX_DIR, require_workspace},
+    config::{Config, INDEX_DIR, require_domain},
     dependency::{
         DependencyOutput, dependency_output, parse_declarations, parse_target, resolve_target,
     },
@@ -46,10 +46,10 @@ pub(crate) struct RebindRecord {
 }
 
 impl PlanState {
-    fn path(root: &Path, workspace: &str, scenario: &str) -> PathBuf {
+    fn path(root: &Path, domain: &str, scenario: &str) -> PathBuf {
         root.join(INDEX_DIR)
             .join("plan-state")
-            .join(workspace)
+            .join(domain)
             .join(format!("{scenario}.json"))
     }
 
@@ -61,19 +61,19 @@ impl PlanState {
     }
 }
 
-pub(crate) fn load_plan_state(root: &Path, workspace: &str, scenario: &str) -> Option<PlanState> {
-    let path = PlanState::path(root, workspace, scenario);
+pub(crate) fn load_plan_state(root: &Path, domain: &str, scenario: &str) -> Option<PlanState> {
+    let path = PlanState::path(root, domain, scenario);
     let raw = fs::read_to_string(path).ok()?;
     serde_json::from_str(&raw).ok()
 }
 
 pub(crate) fn save_plan_state(
     root: &Path,
-    workspace: &str,
+    domain: &str,
     scenario: &str,
     state: &PlanState,
 ) -> Result<()> {
-    let path = PlanState::path(root, workspace, scenario);
+    let path = PlanState::path(root, domain, scenario);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
@@ -82,10 +82,10 @@ pub(crate) fn save_plan_state(
 }
 
 /// Remove the plan-state snapshot and its rebind history for a deleted plan.
-/// A missing snapshot is not an error; an empty workspace directory is
+/// A missing snapshot is not an error; an empty domain directory is
 /// removed as well.
-pub(crate) fn delete_plan_state(root: &Path, workspace: &str, scenario: &str) -> Result<bool> {
-    let path = PlanState::path(root, workspace, scenario);
+pub(crate) fn delete_plan_state(root: &Path, domain: &str, scenario: &str) -> Result<bool> {
+    let path = PlanState::path(root, domain, scenario);
     let history = path.with_extension("rebinds.json");
     let mut removed = false;
     for candidate in [&path, &history] {
@@ -116,20 +116,20 @@ pub(crate) struct PlanCheckSummary {
 pub(crate) fn check_plan_dependencies(
     root: &Path,
     config: &Config,
-    workspace: &str,
+    domain: &str,
     scenario: &str,
     content: &str,
 ) -> Result<PlanCheckSummary> {
-    let workspace_config = require_workspace(config, workspace)?;
-    let workspace_root = root.join(&workspace_config.path);
+    let domain_config = require_domain(config, domain)?;
+    let domain_root = root.join(&domain_config.path);
     let declarations = parse_declarations(content);
-    let state = load_plan_state(root, workspace, scenario).unwrap_or_default();
+    let state = load_plan_state(root, domain, scenario).unwrap_or_default();
     let mut dependencies = Vec::new();
     for (index, declaration) in declarations.iter().enumerate() {
         let expected = state.expected_sha256(&declaration.target);
         let mut dependency = dependency_output(
             declaration,
-            &workspace_root,
+            &domain_root,
             &format!("{PLANS_DIR}/{scenario}/plan.md"),
             expected.as_deref(),
         );
@@ -154,7 +154,7 @@ pub(crate) fn check_plan_dependencies(
 #[derive(Debug, Serialize)]
 pub(crate) struct PlanCheckOutput {
     scenario: String,
-    workspace: String,
+    domain: String,
     status: String,
     dependencies: Vec<DependencyOutput>,
 }
@@ -162,7 +162,7 @@ pub(crate) struct PlanCheckOutput {
 #[derive(Debug, Serialize)]
 pub(crate) struct PlanRebindOutput {
     scenario: String,
-    workspace: String,
+    domain: String,
     target: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     old_sha256: Option<String>,
@@ -175,19 +175,13 @@ pub(crate) struct PlanRebindOutput {
 #[allow(clippy::too_many_lines)]
 pub(crate) fn plan_command(root: &Path, config: &Config, args: PlanArgs) -> Result<()> {
     match args.command {
-        PlanCommand::Check {
-            scenario,
-            workspace,
-        } => {
-            let workspace_config = require_workspace(config, &workspace)?;
-            let workspace_root = root.join(&workspace_config.path);
-            let plan_path = workspace_root
-                .join(PLANS_DIR)
-                .join(&scenario)
-                .join("plan.md");
+        PlanCommand::Check { scenario, domain } => {
+            let domain_config = require_domain(config, &domain)?;
+            let domain_root = root.join(&domain_config.path);
+            let plan_path = domain_root.join(PLANS_DIR).join(&scenario).join("plan.md");
             let content = fs::read_to_string(&plan_path)
                 .with_context(|| format!("read plan {}", plan_path.display()))?;
-            let summary = check_plan_dependencies(root, config, &workspace, &scenario, &content)?;
+            let summary = check_plan_dependencies(root, config, &domain, &scenario, &content)?;
             let dependencies = summary.dependencies;
             let invalid = dependencies
                 .iter()
@@ -200,7 +194,7 @@ pub(crate) fn plan_command(root: &Path, config: &Config, args: PlanArgs) -> Resu
                 .count();
             let output = PlanCheckOutput {
                 scenario,
-                workspace: workspace.clone(),
+                domain: domain.clone(),
                 status: if invalid == 0 { "VALID" } else { "INVALID" }.to_owned(),
                 dependencies,
             };
@@ -213,17 +207,14 @@ pub(crate) fn plan_command(root: &Path, config: &Config, args: PlanArgs) -> Resu
         }
         PlanCommand::Rebind {
             scenario,
-            workspace,
+            domain,
             dep,
             to,
             reason,
         } => {
-            let workspace_config = require_workspace(config, &workspace)?;
-            let workspace_root = root.join(&workspace_config.path);
-            let plan_path = workspace_root
-                .join(PLANS_DIR)
-                .join(&scenario)
-                .join("plan.md");
+            let domain_config = require_domain(config, &domain)?;
+            let domain_root = root.join(&domain_config.path);
+            let plan_path = domain_root.join(PLANS_DIR).join(&scenario).join("plan.md");
             let content = fs::read_to_string(&plan_path)
                 .with_context(|| format!("read plan {}", plan_path.display()))?;
             let declarations = parse_declarations(&content);
@@ -234,13 +225,13 @@ pub(crate) fn plan_command(root: &Path, config: &Config, args: PlanArgs) -> Resu
                 _ => parse_target(&dep).1,
             };
             let new_target = to.map_or_else(|| target.clone(), |value| parse_target(&value).1);
-            let old_sha256 = resolve_target(&workspace_root, &target)
+            let old_sha256 = resolve_target(&domain_root, &target)
                 .body
                 .as_ref()
                 .map(|body| content_hash(body));
-            let new_resolved = resolve_target(&workspace_root, &new_target);
+            let new_resolved = resolve_target(&domain_root, &new_target);
             let new_sha256 = new_resolved.body.as_ref().map(|body| content_hash(body));
-            let mut state = load_plan_state(root, &workspace, &scenario).unwrap_or_default();
+            let mut state = load_plan_state(root, &domain, &scenario).unwrap_or_default();
             state.scenario.clone_from(&scenario);
             state.last_verified = Some(epoch_seconds());
             state
@@ -260,10 +251,10 @@ pub(crate) fn plan_command(root: &Path, config: &Config, args: PlanArgs) -> Resu
                 reason: reason.clone(),
                 at: epoch_seconds(),
             });
-            save_plan_state(root, &workspace, &scenario, &state)?;
+            save_plan_state(root, &domain, &scenario, &state)?;
             let output = PlanRebindOutput {
                 scenario,
-                workspace,
+                domain,
                 target: new_target,
                 old_sha256,
                 new_sha256,

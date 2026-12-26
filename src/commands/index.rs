@@ -5,7 +5,7 @@ use policy_kernel::path::relative_path;
 
 use crate::{
     cli::IndexArgs,
-    config::{Config, workspace_for_path},
+    config::{Config, domain_for_path},
     events::{EventLog, emit_command_invocation},
     manifest::{INDEX_VERSION, Manifest, read_manifest, write_manifest},
     search::build_index,
@@ -73,9 +73,9 @@ pub(crate) fn rebuild_index(root: &Path, config: &Config, force: bool) -> Result
 
     let mut chunks = Vec::new();
     for source in &sources {
-        let workspace = workspace_for_path(root, config, source)?;
-        let relative = relative_path(root.join(&workspace.path), source)?;
-        let mut file_chunks = parse_source(&workspace.name, &relative, source)?;
+        let domain = domain_for_path(root, config, source)?;
+        let relative = relative_path(root.join(&domain.path), source)?;
+        let mut file_chunks = parse_source(&domain.name, &relative, source)?;
         file_chunks.extend(external_authorities_from_chunks(&file_chunks));
         chunks.extend(file_chunks);
     }

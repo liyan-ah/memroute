@@ -36,7 +36,7 @@ pub(crate) struct CommandInvocationEvent {
     pub(crate) duration_millis: u64,
     pub(crate) index_fingerprint: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) workspace: Option<String>,
+    pub(crate) domain: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) result_count: Option<usize>,
 }
@@ -49,7 +49,7 @@ pub(crate) struct RouteInvocationEvent {
     pub(crate) request_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) task_id: Option<String>,
-    pub(crate) workspace: String,
+    pub(crate) domain: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) intent_fingerprint: Option<String>,
     pub(crate) risk: String,
@@ -235,7 +235,7 @@ pub(crate) fn emit_command_invocation(
     command: &str,
     started: Instant,
     manifest: &Manifest,
-    workspace: Option<String>,
+    domain: Option<String>,
     result_count: Option<usize>,
 ) -> Result<()> {
     if let Some(event_log) = event_log {
@@ -246,7 +246,7 @@ pub(crate) fn emit_command_invocation(
             command: command.to_owned(),
             duration_millis: elapsed_millis(started),
             index_fingerprint: manifest_fingerprint(manifest),
-            workspace,
+            domain,
             result_count,
         })?;
     }
@@ -300,7 +300,7 @@ mod tests {
                             command: "index".to_owned(),
                             duration_millis: 0,
                             index_fingerprint: "sha256:test".to_owned(),
-                            workspace: None,
+                            domain: None,
                             result_count: None,
                         })
                         .unwrap();
@@ -326,7 +326,7 @@ mod tests {
 
     #[test]
     fn event_log_selection_defaults_to_memroute_and_honors_opt_out() {
-        let root = Path::new("/collection");
+        let root = Path::new("/workspace");
         let mut cli = Cli {
             root: None,
             event_log: None,
@@ -360,7 +360,7 @@ mod tests {
         let results = vec![SearchResult {
             score: 1.0,
             chunk_id: "chunk_test".to_owned(),
-            workspace: "demo".to_owned(),
+            domain: "demo".to_owned(),
             kind: KIND_STABLE_FACT.to_owned(),
             path: "memory/private.md".to_owned(),
             heading_path: "Sensitive heading".to_owned(),

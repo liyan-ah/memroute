@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::{
     cli::{ExcerptMode, RouteArgs},
     commands::plan::load_plan_state,
-    config::{Config, enabled_workspaces, require_workspace},
+    config::{Config, enabled_domains, require_domain},
     dependency::{
         DependencyOutput, dependency_level_order, dependency_output, dependency_severity,
         parse_declarations,
@@ -65,7 +65,7 @@ pub(crate) struct RecallReport {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct TaskProfile {
-    workspace: String,
+    domain: String,
     query: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     task_id: Option<String>,
@@ -93,7 +93,7 @@ pub(crate) fn route_command(
     }
     ensure_index(root, config)?;
     let vocab = Vocab::load(root)?;
-    let owning = args.workspace.first().cloned();
+    let owning = args.domain.first().cloned();
     let scopes = route_scopes(config, &args)?;
     let index = open_index(root, config)?;
     let fields = Fields::from_schema(&index.schema())?;
@@ -167,7 +167,7 @@ pub(crate) fn route_command(
         && recall.coverage_percent < 100
     {
         notes.push(format!(
-            "Recall incomplete ({}%): missing entities {:?}, missing terms {:?}; consider `memroute list --workspace <ws>` as a fallback.",
+            "Recall incomplete ({}%): missing entities {:?}, missing terms {:?}; consider `memroute list --domain <ws>` as a fallback.",
             recall.coverage_percent, recall.entities_missing, recall.terms_missing
         ));
     }
@@ -176,7 +176,7 @@ pub(crate) fn route_command(
     let output = RouteOutput {
         request_id: request_id.clone(),
         task: TaskProfile {
-            workspace: owning.unwrap_or_default(),
+            domain: owning.unwrap_or_default(),
             query,
             task_id: args.task_id,
             intent: args.intent,
@@ -205,7 +205,7 @@ pub(crate) fn route_command(
                 .task_id
                 .as_ref()
                 .map(|value| value_fingerprint(value)),
-            workspace: output.task.workspace.clone(),
+            domain: output.task.domain.clone(),
             intent_fingerprint: output
                 .task
                 .intent
@@ -302,16 +302,16 @@ pub(crate) fn apply_excerpt_mode(result: &mut SearchResult, mode: ExcerptMode) {
 }
 
 pub(crate) fn route_scopes(config: &Config, args: &RouteArgs) -> Result<Vec<String>> {
-    if args.workspace.is_empty() {
-        return Ok(enabled_workspaces(config)
-            .map(|workspace| workspace.name.clone())
+    if args.domain.is_empty() {
+        return Ok(enabled_domains(config)
+            .map(|domain| domain.name.clone())
             .collect());
     }
     let mut scopes = Vec::new();
-    for workspace in &args.workspace {
-        require_workspace(config, workspace)?;
-        if !scopes.contains(workspace) {
-            scopes.push(workspace.clone());
+    for domain in &args.domain {
+        require_domain(config, domain)?;
+        if !scopes.contains(domain) {
+            scopes.push(domain.clone());
         }
     }
     Ok(scopes)
@@ -350,7 +350,7 @@ pub(crate) fn route_notes(
         );
         if refs.is_empty() {
             notes.push(
-                "No explicit external authority was indexed. Use the owning workspace AGENTS.md and source documents to locate an original authority before acting."
+                "No explicit external authority was indexed. Use the owning domain AGENTS.md and source documents to locate an original authority before acting."
                     .to_owned(),
             );
         }
@@ -402,20 +402,20 @@ pub(crate) fn route_dependencies(
         if !matches!(result.kind.as_str(), KIND_TASK_EXPERIENCE | KIND_PLAN) {
             continue;
         }
-        let Ok(workspace) = require_workspace(config, &result.workspace) else {
+        let Ok(domain) = require_domain(config, &result.domain) else {
             continue;
         };
-        let workspace_root = root.join(&workspace.path);
-        let document_path = workspace_root.join(&result.path);
+        let domain_root = root.join(&domain.path);
+        let document_path = domain_root.join(&result.path);
         let Ok(content) = fs::read_to_string(&document_path) else {
             continue;
         };
         let scenario = scenario_of(&result.path);
         let state = scenario
             .as_ref()
-            .and_then(|scenario| load_plan_state(root, &result.workspace, scenario));
+            .and_then(|scenario| load_plan_state(root, &result.domain, scenario));
         for declaration in parse_declarations(&content) {
-            if !seen.insert((result.workspace.clone(), declaration.target.clone())) {
+            if !seen.insert((result.domain.clone(), declaration.target.clone())) {
                 continue;
             }
             let expected = state
@@ -423,7 +423,7 @@ pub(crate) fn route_dependencies(
                 .and_then(|state| state.expected_sha256(&declaration.target));
             let mut dependency = dependency_output(
                 &declaration,
-                &workspace_root,
+                &domain_root,
                 &result.path,
                 expected.as_deref(),
             );
@@ -467,14 +467,13 @@ pub(crate) fn route_batches(
         if !seen.insert(task.clone()) {
             continue;
         }
-        let Ok(workspace) = require_workspace(config, &result.workspace) else {
+        let Ok(domain) = require_domain(config, &result.domain) else {
             continue;
         };
-        let batches =
-            crate::commands::batch::task_batch_summaries(&root.join(&workspace.path), &task)
-                .into_iter()
-                .map(|(id, title)| BatchSummary { id, title })
-                .collect();
+        let batches = crate::commands::batch::task_batch_summaries(&root.join(&domain.path), &task)
+            .into_iter()
+            .map(|(id, title)| BatchSummary { id, title })
+            .collect();
         output.push(TaskBatches { task, batches });
     }
     output
@@ -521,7 +520,7 @@ pub(crate) fn build_route_query(args: &RouteArgs, query: &str) -> String {
 
 pub(crate) fn rank_route_candidates(
     candidates: Vec<SearchResult>,
-    owning_workspace: Option<&str>,
+    owning_domain: Option<&str>,
     limit: usize,
 ) -> Vec<SearchResult> {
     let mut scored = candidates
@@ -534,13 +533,12 @@ pub(crate) fn rank_route_candidates(
                 KIND_TASK_EXPERIENCE => 5.0,
                 _ => 0.0,
             };
-            let workspace_bonus =
-                if owning_workspace.is_some_and(|workspace| result.workspace == workspace) {
-                    20.0
-                } else {
-                    0.0
-                };
-            (result.score + kind_bonus + workspace_bonus, result)
+            let domain_bonus = if owning_domain.is_some_and(|domain| result.domain == domain) {
+                20.0
+            } else {
+                0.0
+            };
+            (result.score + kind_bonus + domain_bonus, result)
         })
         .collect::<Vec<_>>();
     scored.sort_by(|left, right| right.0.total_cmp(&left.0));
@@ -548,10 +546,7 @@ pub(crate) fn rank_route_candidates(
     scored
         .into_iter()
         .filter_map(|(_, result)| {
-            let key = format!(
-                "{}:{}:{}",
-                result.workspace, result.path, result.heading_path
-            );
+            let key = format!("{}:{}:{}", result.domain, result.path, result.heading_path);
             seen.insert(key).then_some(result)
         })
         .take(limit)
@@ -566,7 +561,7 @@ mod tests {
     fn route_args(query: Vec<&str>) -> RouteArgs {
         RouteArgs {
             query: query.into_iter().map(str::to_owned).collect(),
-            workspace: Vec::new(),
+            domain: Vec::new(),
             intent: None,
             entities: Vec::new(),
             environment: None,
@@ -588,7 +583,7 @@ mod tests {
         let result = SearchResult {
             score: 1.0,
             chunk_id: "chunk_a".to_owned(),
-            workspace: "demo".to_owned(),
+            domain: "demo".to_owned(),
             kind: KIND_STABLE_FACT.to_owned(),
             path: "memory/a.md".to_owned(),
             heading_path: "alpha heading".to_owned(),
@@ -625,7 +620,7 @@ mod tests {
         let mut result = SearchResult {
             score: 1.0,
             chunk_id: "chunk_a".to_owned(),
-            workspace: "demo".to_owned(),
+            domain: "demo".to_owned(),
             kind: KIND_STABLE_FACT.to_owned(),
             path: "memory/a.md".to_owned(),
             heading_path: "Fact".to_owned(),
@@ -678,7 +673,7 @@ mod tests {
             SearchResult {
                 score: 40.0,
                 chunk_id: "chunk_demo_task".to_owned(),
-                workspace: "demo".to_owned(),
+                domain: "demo".to_owned(),
                 kind: KIND_TASK_EXPERIENCE.to_owned(),
                 path: "tasks/a/task.md".to_owned(),
                 heading_path: "Task".to_owned(),
@@ -698,7 +693,7 @@ mod tests {
             SearchResult {
                 score: 50.0,
                 chunk_id: "chunk_demo_fact".to_owned(),
-                workspace: "demo".to_owned(),
+                domain: "demo".to_owned(),
                 kind: KIND_STABLE_FACT.to_owned(),
                 path: "memory/topic.md".to_owned(),
                 heading_path: "Fact".to_owned(),

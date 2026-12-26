@@ -26,7 +26,7 @@ use crate::{config::Config, source::Chunk, util::content_hash, vocab::Vocab};
 #[derive(Clone)]
 pub(crate) struct Fields {
     id: Field,
-    workspace: Field,
+    domain: Field,
     kind: Field,
     path: Field,
     heading_path: Field,
@@ -50,7 +50,7 @@ impl Fields {
     fn build_schema() -> (Schema, Self) {
         let mut builder = Schema::builder();
         let id = builder.add_text_field("id", STRING | STORED);
-        let workspace = builder.add_text_field("workspace", STRING | STORED);
+        let domain = builder.add_text_field("domain", STRING | STORED);
         let kind = builder.add_text_field("kind", STRING | STORED);
         let path = builder.add_text_field("path", STRING | STORED);
         let mixed = |stored: bool| {
@@ -114,7 +114,7 @@ impl Fields {
             schema,
             Self {
                 id,
-                workspace,
+                domain,
                 kind,
                 path,
                 heading_path,
@@ -144,7 +144,7 @@ impl Fields {
         };
         Ok(Self {
             id: get("id")?,
-            workspace: get("workspace")?,
+            domain: get("domain")?,
             kind: get("kind")?,
             path: get("path")?,
             heading_path: get("heading_path")?,
@@ -182,7 +182,7 @@ impl Fields {
 pub(crate) struct SearchResult {
     pub(crate) score: f32,
     pub(crate) chunk_id: String,
-    pub(crate) workspace: String,
+    pub(crate) domain: String,
     pub(crate) kind: String,
     pub(crate) path: String,
     pub(crate) heading_path: String,
@@ -204,14 +204,14 @@ pub(crate) struct SearchResult {
 }
 
 pub(crate) fn chunk_id_for_parts(
-    workspace: &str,
+    domain: &str,
     path: &str,
     kind: &str,
     line_start: u64,
     line_end: u64,
 ) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(workspace);
+    hasher.update(domain);
     hasher.update([0]);
     hasher.update(path);
     hasher.update([0]);
@@ -229,7 +229,7 @@ pub(crate) fn build_index(index_path: &Path, chunks: &[Chunk]) -> Result<()> {
     let mut writer = index.writer(50_000_000)?;
     for chunk in chunks {
         let id = chunk_id_for_parts(
-            &chunk.workspace,
+            &chunk.domain,
             &chunk.path,
             &chunk.kind,
             chunk.line_start,
@@ -237,7 +237,7 @@ pub(crate) fn build_index(index_path: &Path, chunks: &[Chunk]) -> Result<()> {
         );
         let mut document = TantivyDocument::default();
         document.add_text(fields.id, id);
-        document.add_text(fields.workspace, &chunk.workspace);
+        document.add_text(fields.domain, &chunk.domain);
         document.add_text(fields.kind, &chunk.kind);
         document.add_text(fields.path, &chunk.path);
         document.add_text(fields.heading_path, &chunk.heading_path);
@@ -325,7 +325,7 @@ pub(crate) fn search_index(
     index: &Index,
     fields: &Fields,
     query_text: &str,
-    workspace: Option<&str>,
+    domain: Option<&str>,
     kinds: &[String],
     entities: &[String],
     environment: Option<&str>,
@@ -336,7 +336,7 @@ pub(crate) fn search_index(
         index,
         fields,
         query_text,
-        &workspace.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+        &domain.into_iter().map(str::to_owned).collect::<Vec<_>>(),
         kinds,
         entities,
         environment,
@@ -350,7 +350,7 @@ pub(crate) fn search_scoped(
     index: &Index,
     fields: &Fields,
     query_text: &str,
-    workspaces: &[String],
+    domains: &[String],
     kinds: &[String],
     entities: &[String],
     environment: Option<&str>,
@@ -365,7 +365,7 @@ pub(crate) fn search_scoped(
         index,
         fields,
         query_text,
-        workspaces,
+        domains,
         kinds,
         entities,
         environment,
@@ -379,7 +379,7 @@ pub(crate) fn build_query(
     index: &Index,
     fields: &Fields,
     query_text: &str,
-    workspaces: &[String],
+    domains: &[String],
     kinds: &[String],
     entities: &[String],
     environment: Option<&str>,
@@ -457,8 +457,8 @@ pub(crate) fn build_query(
         Box::new(BooleanQuery::from(should_clauses))
     };
     let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(Occur::Must, base_query)];
-    if !workspaces.is_empty() {
-        clauses.push((Occur::Must, exact_any_query(fields.workspace, workspaces)));
+    if !domains.is_empty() {
+        clauses.push((Occur::Must, exact_any_query(fields.domain, domains)));
     }
     if !kinds.is_empty() {
         clauses.push((Occur::Must, exact_any_query(fields.kind, kinds)));
@@ -530,7 +530,7 @@ pub(crate) fn document_to_result(
     fields: &Fields,
 ) -> Result<SearchResult> {
     let chunk_id = first_text(document, fields.id)?;
-    let workspace = first_text(document, fields.workspace)?;
+    let domain = first_text(document, fields.domain)?;
     let kind = first_text(document, fields.kind)?;
     let path = first_text(document, fields.path)?;
     let heading_path = first_text(document, fields.heading_path)?;
@@ -541,7 +541,7 @@ pub(crate) fn document_to_result(
     Ok(SearchResult {
         score,
         chunk_id,
-        workspace,
+        domain,
         kind,
         path,
         heading_path,
@@ -598,7 +598,7 @@ pub(crate) fn all_documents(index: &Index, fields: &Fields) -> Result<Vec<Search
 pub(crate) fn search_exact_path(
     index: &Index,
     fields: &Fields,
-    workspace: Option<&str>,
+    domain: Option<&str>,
     path: &str,
     limit: usize,
 ) -> Result<Vec<SearchResult>> {
@@ -613,11 +613,11 @@ pub(crate) fn search_exact_path(
             IndexRecordOption::Basic,
         )),
     )];
-    if let Some(workspace) = workspace {
+    if let Some(domain) = domain {
         clauses.push((
             Occur::Must,
             Box::new(TermQuery::new(
-                Term::from_field_text(fields.workspace, workspace),
+                Term::from_field_text(fields.domain, domain),
                 IndexRecordOption::Basic,
             )),
         ));

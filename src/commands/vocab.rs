@@ -8,7 +8,7 @@ use walkdir::WalkDir;
 use crate::{
     cli::{VocabArgs, VocabCommand, VocabKindArg},
     commands::index::maybe_rebuild_index,
-    config::{Config, enabled_workspaces, require_workspace},
+    config::{Config, enabled_domains, require_domain},
     util::print_output,
     vocab::Vocab,
 };
@@ -130,16 +130,15 @@ pub(crate) fn vocab_command(root: &Path, config: &Config, args: VocabArgs) -> Re
             };
             print_output(&output)
         }
-        VocabCommand::Stats { workspace } => {
+        VocabCommand::Stats { domain } => {
             let vocab = Vocab::load(root)?;
             let mut corpus = String::new();
             let mut roots = Vec::new();
-            if let Some(workspace_name) = workspace {
-                let workspace = require_workspace(config, &workspace_name)?;
-                roots.push(root.join(&workspace.path));
+            if let Some(domain_name) = domain {
+                let domain = require_domain(config, &domain_name)?;
+                roots.push(root.join(&domain.path));
             } else {
-                roots
-                    .extend(enabled_workspaces(config).map(|workspace| root.join(&workspace.path)));
+                roots.extend(enabled_domains(config).map(|domain| root.join(&domain.path)));
             }
             for root_dir in roots {
                 for entry in WalkDir::new(&root_dir).into_iter().filter_map(Result::ok) {

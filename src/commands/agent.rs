@@ -22,7 +22,7 @@ use crate::{
         batch::{BatchEntry, BatchView, parse_batches},
         review::{PromotionCandidate, promotion_candidates},
     },
-    config::{Config, require_workspace},
+    config::{Config, require_domain},
     events::{EventLog, LoggedEvent, emit_command_invocation, parse_event_log},
     manifest::read_manifest,
     section::{find_fixed_section, section_body_without_heading},
@@ -36,8 +36,8 @@ const LOADED_KNOWLEDGE_SECTION: &str = "已加载知识";
 
 #[derive(Debug)]
 struct TaskRecord {
-    workspace_root: PathBuf,
-    workspace: String,
+    domain_root: PathBuf,
+    domain: String,
     task: String,
     task_path: String,
     batch_path: Option<String>,
@@ -47,17 +47,17 @@ struct TaskRecord {
     batch_entries: Vec<BatchEntry>,
 }
 
-fn load_task(root: &Path, config: &Config, workspace_name: &str, task: &str) -> Result<TaskRecord> {
-    let workspace = require_workspace(config, workspace_name)?;
-    let workspace_root = root.join(&workspace.path);
-    let task_file = task_path(&workspace_root, task);
+fn load_task(root: &Path, config: &Config, domain_name: &str, task: &str) -> Result<TaskRecord> {
+    let domain = require_domain(config, domain_name)?;
+    let domain_root = root.join(&domain.path);
+    let task_file = task_path(&domain_root, task);
     let content = fs::read_to_string(&task_file)
         .with_context(|| format!("read task record {}", task_file.display()))?;
-    let task_path = relative_to_workspace(&workspace_root, &task_file)?;
-    let batch_file = batch_path(&workspace_root, task);
+    let task_path = relative_to_domain(&domain_root, &task_file)?;
+    let batch_file = batch_path(&domain_root, task);
     let batch_path = batch_file
         .is_file()
-        .then(|| relative_to_workspace(&workspace_root, &batch_file))
+        .then(|| relative_to_domain(&domain_root, &batch_file))
         .transpose()?;
     let batch_entries = if batch_file.is_file() {
         let batch_content = fs::read_to_string(&batch_file)
@@ -67,8 +67,8 @@ fn load_task(root: &Path, config: &Config, workspace_name: &str, task: &str) -> 
         Vec::new()
     };
     Ok(TaskRecord {
-        workspace_root,
-        workspace: workspace.name.clone(),
+        domain_root,
+        domain: domain.name.clone(),
         task: task.to_owned(),
         task_path,
         batch_path,
@@ -79,9 +79,9 @@ fn load_task(root: &Path, config: &Config, workspace_name: &str, task: &str) -> 
     })
 }
 
-fn relative_to_workspace(workspace_root: &Path, path: &Path) -> Result<String> {
-    relative_path(workspace_root, path)
-        .map_err(|_| anyhow::anyhow!("path is outside the workspace: {}", path.display()))
+fn relative_to_domain(domain_root: &Path, path: &Path) -> Result<String> {
+    relative_path(domain_root, path)
+        .map_err(|_| anyhow::anyhow!("path is outside the domain: {}", path.display()))
 }
 
 /// Body of a fixed section after its heading, joined with newlines; empty
@@ -112,7 +112,7 @@ fn batch_views(entries: &[BatchEntry]) -> Vec<BatchView> {
 
 #[derive(Debug, Serialize)]
 struct TaskContextOutput {
-    workspace: String,
+    domain: String,
     task: String,
     task_path: String,
     batch_path: Option<String>,
@@ -130,18 +130,18 @@ pub(crate) fn task_context_command(
     event_log: Option<&EventLog>,
 ) -> Result<()> {
     let started = Instant::now();
-    let record = load_task(root, config, &args.workspace, &args.task)?;
+    let record = load_task(root, config, &args.domain, &args.task)?;
     let manifest = read_manifest(&root.join(&config.manifest_path))?;
     let mut notes = Vec::new();
     if record.batch_path.is_none() {
         notes.push(format!(
-            "No batch.md yet; start one with `memroute batch add --workspace {} --task {}`.",
-            record.workspace, record.task
+            "No batch.md yet; start one with `memroute batch add --domain {} --task {}`.",
+            record.domain, record.task
         ));
     }
     let batches = batch_views(&record.batch_entries);
     let output = TaskContextOutput {
-        workspace: record.workspace.clone(),
+        domain: record.domain.clone(),
         task: record.task.clone(),
         task_path: record.task_path,
         batch_path: record.batch_path,
@@ -156,7 +156,7 @@ pub(crate) fn task_context_command(
         "task-context",
         started,
         &manifest,
-        Some(record.workspace),
+        Some(record.domain),
         Some(output.batches.len()),
     )?;
     print_output(&output)
@@ -172,11 +172,7 @@ struct FeedbackCoverage {
 
 /// Route requests are attributed to a task through the opaque `task_id`
 /// recorded by `route --task-id <task>` (the task name fingerprint).
-fn feedback_coverage(
-    event_log: Option<&EventLog>,
-    workspace: &str,
-    task: &str,
-) -> FeedbackCoverage {
+fn feedback_coverage(event_log: Option<&EventLog>, domain: &str, task: &str) -> FeedbackCoverage {
     let unavailable = FeedbackCoverage {
         available: false,
         route_requests: 0,
@@ -206,7 +202,7 @@ fn feedback_coverage(
         .iter()
         .filter_map(|event| match event {
             LoggedEvent::RouteInvoked(route)
-                if route.workspace == workspace
+                if route.domain == domain
                     && route.task_id.as_deref() == Some(task_fingerprint.as_str()) =>
             {
                 Some(route.request_id.clone())
@@ -231,7 +227,7 @@ fn feedback_coverage(
 
 #[derive(Debug, Serialize)]
 struct FinishTaskOutput {
-    workspace: String,
+    domain: String,
     task: String,
     task_path: String,
     batch_path: Option<String>,
@@ -249,9 +245,9 @@ pub(crate) fn finish_task_command(
     event_log: Option<&EventLog>,
 ) -> Result<()> {
     let started = Instant::now();
-    let record = load_task(root, config, &args.workspace, &args.task)?;
-    let candidates = promotion_candidates(root, config, &record.workspace, &record.task)?;
-    let feedback = feedback_coverage(event_log, &record.workspace, &record.task);
+    let record = load_task(root, config, &args.domain, &args.task)?;
+    let candidates = promotion_candidates(root, config, &record.domain, &record.task)?;
+    let feedback = feedback_coverage(event_log, &record.domain, &record.task);
     let batches = batch_views(&record.batch_entries);
     let open_batch = record
         .batch_entries
@@ -273,7 +269,7 @@ pub(crate) fn finish_task_command(
     }
     let manifest = read_manifest(&root.join(&config.manifest_path))?;
     let output = FinishTaskOutput {
-        workspace: record.workspace.clone(),
+        domain: record.domain.clone(),
         task: record.task.clone(),
         task_path: record.task_path,
         batch_path: record.batch_path,
@@ -288,7 +284,7 @@ pub(crate) fn finish_task_command(
         "finish-task",
         started,
         &manifest,
-        Some(record.workspace),
+        Some(record.domain),
         Some(output.promotion_candidates.len()),
     )?;
     print_output(&output)
@@ -296,7 +292,7 @@ pub(crate) fn finish_task_command(
 
 #[derive(Debug, Serialize)]
 struct PromptOutput {
-    workspace: String,
+    domain: String,
     task: String,
     prompt: String,
 }
@@ -308,15 +304,15 @@ pub(crate) fn prompt_command(
     event_log: Option<&EventLog>,
 ) -> Result<()> {
     let started = Instant::now();
-    let record = load_task(root, config, &args.workspace, &args.task)?;
-    let agents_rules = fs::read_to_string(record.workspace_root.join(AGENTS_FILE))
+    let record = load_task(root, config, &args.domain, &args.task)?;
+    let agents_rules = fs::read_to_string(record.domain_root.join(AGENTS_FILE))
         .with_context(|| format!("read {AGENTS_FILE}"))?;
     let mut prompt = String::new();
     prompt.push_str("# MemRoute task context\n\n");
     let _ = writeln!(
         prompt,
-        "- workspace: `{}`\n- task: `{}`\n",
-        record.workspace, record.task_path
+        "- domain: `{}`\n- task: `{}`\n",
+        record.domain, record.task_path
     );
     prompt.push_str("## L0 rules\n\n");
     prompt.push_str(agents_rules.trim_end());
@@ -333,7 +329,7 @@ pub(crate) fn prompt_command(
     prompt.push_str("\n## Loaded knowledge\n\n");
     push_list_or_none(&mut prompt, &record.loaded_knowledge);
     prompt.push_str("\n## Operating rules\n\n");
-    prompt.push_str("- Retrieve with `memroute route`; when it returns nothing, fall back to `memroute list --workspace <ws>`.\n");
+    prompt.push_str("- Retrieve with `memroute route`; when it returns nothing, fall back to `memroute list --domain <ws>`.\n");
     prompt.push_str("- Write knowledge only through `memroute create/update/delete/batch`; never edit managed files directly.\n");
     prompt.push_str("- Backfill `memroute feedback` for every route request you used.\n");
     prompt.push_str(
@@ -341,7 +337,7 @@ pub(crate) fn prompt_command(
     );
     let manifest = read_manifest(&root.join(&config.manifest_path))?;
     let output = PromptOutput {
-        workspace: record.workspace.clone(),
+        domain: record.domain.clone(),
         task: record.task.clone(),
         prompt,
     };
@@ -350,7 +346,7 @@ pub(crate) fn prompt_command(
         "prompt",
         started,
         &manifest,
-        Some(record.workspace),
+        Some(record.domain),
         None,
     )?;
     print_output(&output)

@@ -1,4 +1,4 @@
-//! `status`: build provenance, collection layout, and index freshness.
+//! `status`: build provenance, workspace layout, and index freshness.
 //!
 //! Read-only report that lets an agent or operator confirm which binary and
 //! source tree produced the index before reproducing behaviour.
@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::{
     cli::StatusArgs,
-    config::{Config, enabled_workspaces},
+    config::{Config, enabled_domains},
     events::{EventLog, emit_command_invocation},
     manifest::{INDEX_VERSION, Manifest, manifest_fingerprint, read_manifest},
     search::open_index,
@@ -30,12 +30,12 @@ pub(crate) struct StatusOutput {
     git_sha: String,
     git_dirty: bool,
     build_time: String,
-    collection_root: String,
+    workspace_root: String,
     config_path: String,
     index: IndexStatus,
     vocab: VocabStatus,
     event_log: EventLogStatus,
-    workspaces: Vec<WorkspaceStatus>,
+    domains: Vec<DomainStatus>,
     notes: Vec<String>,
 }
 
@@ -65,7 +65,7 @@ struct EventLogStatus {
 }
 
 #[derive(Debug, Serialize)]
-struct WorkspaceStatus {
+struct DomainStatus {
     name: String,
     path: String,
     enabled: bool,
@@ -86,12 +86,12 @@ pub(crate) fn status_command(
     let index_status = index_status(config, &manifest, &vocab, &source_hashes, root);
     let vocab_status = vocab_status(&vocab, &manifest);
     let event_log_status = event_log_status(event_log);
-    let workspaces = enabled_workspaces(config)
-        .map(|workspace| WorkspaceStatus {
-            name: workspace.name.clone(),
-            path: workspace.path.clone(),
-            enabled: workspace.enabled,
-            memory_files: count_memory_files(&root.join(&workspace.path)),
+    let domains = enabled_domains(config)
+        .map(|domain| DomainStatus {
+            name: domain.name.clone(),
+            path: domain.path.clone(),
+            enabled: domain.enabled,
+            memory_files: count_memory_files(&root.join(&domain.path)),
         })
         .collect::<Vec<_>>();
 
@@ -121,12 +121,12 @@ pub(crate) fn status_command(
         git_sha: git_sha().to_owned(),
         git_dirty: git_dirty(),
         build_time: build_time(),
-        collection_root: root.display().to_string(),
+        workspace_root: root.display().to_string(),
         config_path: root.join(crate::config::CONFIG_FILE).display().to_string(),
         index: index_status,
         vocab: vocab_status,
         event_log: event_log_status,
-        workspaces,
+        domains,
         notes,
     };
     emit_command_invocation(
@@ -135,7 +135,7 @@ pub(crate) fn status_command(
         started,
         &manifest,
         None,
-        Some(output.workspaces.len()),
+        Some(output.domains.len()),
     )?;
     print_output(&output)
 }
@@ -203,8 +203,8 @@ fn event_log_status(event_log: Option<&EventLog>) -> EventLogStatus {
     )
 }
 
-fn count_memory_files(workspace_root: &Path) -> usize {
-    let memory_dir = workspace_root.join(MEMORY_DIR);
+fn count_memory_files(domain_root: &Path) -> usize {
+    let memory_dir = domain_root.join(MEMORY_DIR);
     if !memory_dir.is_dir() {
         return 0;
     }

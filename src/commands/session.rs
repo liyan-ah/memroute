@@ -25,7 +25,7 @@ use crate::{
 pub(crate) struct Session {
     pub(crate) id: String,
     pub(crate) task: String,
-    pub(crate) workspace: String,
+    pub(crate) domain: String,
     pub(crate) started_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) ended_at: Option<String>,
@@ -94,12 +94,12 @@ fn begin_session(
     begin: &crate::cli::SessionBeginArgs,
     event_log: Option<&EventLog>,
 ) -> Result<()> {
-    let workspace = crate::config::require_workspace(config, &begin.workspace)?;
+    let domain = crate::config::require_domain(config, &begin.domain)?;
     let id = format!(
         "session_{}",
         value_fingerprint(&format!(
             "{}:{}:{}",
-            workspace.name,
+            domain.name,
             begin.task,
             epoch_millis()
         ))
@@ -107,7 +107,7 @@ fn begin_session(
     let session = Session {
         id,
         task: begin.task.clone(),
-        workspace: workspace.name.clone(),
+        domain: domain.name.clone(),
         started_at: now_stamp(),
         ended_at: None,
         route_requests: Vec::new(),
@@ -119,7 +119,7 @@ fn begin_session(
         "session begin",
         std::time::Instant::now(),
         &manifest,
-        Some(workspace.name.clone()),
+        Some(domain.name.clone()),
         None,
     )?;
     print_output(&session)

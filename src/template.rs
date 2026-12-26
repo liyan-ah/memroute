@@ -66,33 +66,28 @@ pub(crate) fn validate_name(kind: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn memory_path(workspace_root: &Path, topic: &str) -> PathBuf {
-    workspace_root.join(MEMORY_DIR).join(format!("{topic}.md"))
+pub(crate) fn memory_path(domain_root: &Path, topic: &str) -> PathBuf {
+    domain_root.join(MEMORY_DIR).join(format!("{topic}.md"))
 }
 
-pub(crate) fn task_path(workspace_root: &Path, task: &str) -> PathBuf {
-    workspace_root.join(TASKS_DIR).join(task).join(TASK_FILE)
+pub(crate) fn task_path(domain_root: &Path, task: &str) -> PathBuf {
+    domain_root.join(TASKS_DIR).join(task).join(TASK_FILE)
 }
 
-pub(crate) fn batch_path(workspace_root: &Path, task: &str) -> PathBuf {
-    workspace_root.join(TASKS_DIR).join(task).join(BATCH_FILE)
+pub(crate) fn batch_path(domain_root: &Path, task: &str) -> PathBuf {
+    domain_root.join(TASKS_DIR).join(task).join(BATCH_FILE)
 }
 
-pub(crate) fn task_scripts_dir(workspace_root: &Path, task: &str) -> PathBuf {
-    workspace_root.join("scripts").join(task)
+pub(crate) fn task_scripts_dir(domain_root: &Path, task: &str) -> PathBuf {
+    domain_root.join("scripts").join(task)
 }
 
-pub(crate) fn plan_path(workspace_root: &Path, scenario: &str) -> PathBuf {
-    workspace_root
-        .join(PLANS_DIR)
-        .join(scenario)
-        .join(PLAN_FILE)
+pub(crate) fn plan_path(domain_root: &Path, scenario: &str) -> PathBuf {
+    domain_root.join(PLANS_DIR).join(scenario).join(PLAN_FILE)
 }
 
-pub(crate) fn reference_path(workspace_root: &Path, name: &str) -> PathBuf {
-    workspace_root
-        .join(REFERENCE_DIR)
-        .join(format!("{name}.md"))
+pub(crate) fn reference_path(domain_root: &Path, name: &str) -> PathBuf {
+    domain_root.join(REFERENCE_DIR).join(format!("{name}.md"))
 }
 
 /// Sections a file of this kind is allowed to expose to `update --section`.

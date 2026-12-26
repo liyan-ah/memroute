@@ -197,10 +197,10 @@ fn split_level_target(raw: &str) -> (String, String) {
     }
 }
 
-/// Resolve a target `path[#heading]` against a workspace root.
-pub(crate) fn resolve_target(workspace_root: &Path, target: &str) -> ResolvedTarget {
+/// Resolve a target `path[#heading]` against a domain root.
+pub(crate) fn resolve_target(domain_root: &Path, target: &str) -> ResolvedTarget {
     let (path_part, heading) = target.split_once('#').unwrap_or((target, ""));
-    let file_path = workspace_root.join(path_part);
+    let file_path = domain_root.join(path_part);
     if !file_path.is_file() {
         return ResolvedTarget {
             exists: false,
@@ -294,13 +294,13 @@ pub(crate) fn resolve_target(workspace_root: &Path, target: &str) -> ResolvedTar
 
 pub(crate) fn dependency_output(
     declared: &DependencyDecl,
-    workspace_root: &Path,
+    domain_root: &Path,
     declared_by: &str,
     expected_sha256: Option<&str>,
 ) -> DependencyOutput {
     let level = declared.level.clone();
     let target = declared.target.clone();
-    let resolved = resolve_target(workspace_root, &target);
+    let resolved = resolve_target(domain_root, &target);
     let path = target
         .split_once('#')
         .map_or(target.as_str(), |(path, _)| path)

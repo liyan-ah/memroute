@@ -29,7 +29,7 @@ use crate::{
         index::maybe_rebuild_index,
         write::{emit_write_event, write_file},
     },
-    config::{Config, require_workspace},
+    config::{Config, require_domain},
     dependency::resolve_target,
     events::{EventLog, emit_command_invocation},
     manifest::read_manifest,
@@ -69,7 +69,7 @@ impl BatchEntry {
 #[derive(Debug, Serialize)]
 pub(crate) struct BatchOutput {
     action: String,
-    workspace: String,
+    domain: String,
     task: String,
     path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -260,28 +260,28 @@ fn validate_time(label: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-/// Resolve the workspace root, the task's `batch.md` path, and its path
-/// relative to the workspace. The task itself must already exist.
+/// Resolve the domain root, the task's `batch.md` path, and its path
+/// relative to the domain. The task itself must already exist.
 fn batch_file(
     root: &Path,
     config: &Config,
-    workspace: &str,
+    domain: &str,
     task: &str,
 ) -> Result<(PathBuf, PathBuf, String)> {
     validate_name("--task", task)?;
-    let ws = require_workspace(config, workspace)?;
-    let workspace_root = root.join(&ws.path);
-    let task_file = task_path(&workspace_root, task);
+    let ws = require_domain(config, domain)?;
+    let domain_root = root.join(&ws.path);
+    let task_file = task_path(&domain_root, task);
     if !task_file.is_file() {
         bail!(
             "task does not exist: {} (create it with `memroute create task`)",
-            relative_path(&workspace_root, &task_file).unwrap_or_default()
+            relative_path(&domain_root, &task_file).unwrap_or_default()
         );
     }
-    let batch = batch_path(&workspace_root, task);
-    let relative = relative_path(&workspace_root, &batch)
-        .map_err(|_| anyhow::anyhow!("batch file is not under the workspace root"))?;
-    Ok((workspace_root, batch, relative))
+    let batch = batch_path(&domain_root, task);
+    let relative = relative_path(&domain_root, &batch)
+        .map_err(|_| anyhow::anyhow!("batch file is not under the domain root"))?;
+    Ok((domain_root, batch, relative))
 }
 
 pub(crate) fn read_batch(path: &Path, task: &str) -> Result<Vec<BatchEntry>> {
@@ -322,7 +322,7 @@ fn finish_batch(
     config: &Config,
     event_log: Option<&EventLog>,
     started: Instant,
-    workspace: &str,
+    domain: &str,
     task: &str,
     relative: &str,
     content: &str,
@@ -330,22 +330,19 @@ fn finish_batch(
     output: BatchOutput,
     notes: Vec<String>,
 ) -> Result<()> {
-    let batch = batch_path(
-        &root.join(&require_workspace(config, workspace)?.path),
-        task,
-    );
+    let batch = batch_path(&root.join(&require_domain(config, domain)?.path), task);
     write_file(&batch, content)?;
     let outcome = maybe_rebuild_index(root, config)?;
     let manifest = read_manifest(&root.join(&config.manifest_path))?;
     emit_write_event(
-        event_log, "batch", workspace, "batch", relative, content, action,
+        event_log, "batch", domain, "batch", relative, content, action,
     )?;
     emit_command_invocation(
         event_log,
         "batch",
         started,
         &manifest,
-        Some(workspace.to_owned()),
+        Some(domain.to_owned()),
         Some(1),
     )?;
     print_output(&BatchOutput {
@@ -365,13 +362,13 @@ pub(crate) fn batch_command(
     let started = Instant::now();
     match args.command {
         BatchCommand::Add(BatchAddArgs {
-            workspace,
+            domain,
             task,
             title,
             step,
             started: started_at,
         }) => {
-            let (_ws_root, path, relative) = batch_file(root, config, &workspace, &task)?;
+            let (_ws_root, path, relative) = batch_file(root, config, &domain, &task)?;
             let mut batches = read_batch(&path, &task)?;
             let number = batches.iter().map(|batch| batch.number).max().unwrap_or(0) + 1;
             let title = title.unwrap_or_default();
@@ -399,14 +396,14 @@ pub(crate) fn batch_command(
                 config,
                 event_log,
                 started,
-                &workspace,
+                &domain,
                 &task,
                 &relative,
                 &content,
                 "batch:add",
                 BatchOutput {
                     action: "batch_added".to_owned(),
-                    workspace: workspace.clone(),
+                    domain: domain.clone(),
                     task: task.clone(),
                     path: relative.clone(),
                     batch: Some(number),
@@ -423,13 +420,13 @@ pub(crate) fn batch_command(
             Ok(())
         }
         BatchCommand::Finish(BatchFinishArgs {
-            workspace,
+            domain,
             task,
             batch,
             ended,
             result,
         }) => {
-            let (_ws_root, path, relative) = batch_file(root, config, &workspace, &task)?;
+            let (_ws_root, path, relative) = batch_file(root, config, &domain, &task)?;
             let mut batches = read_batch(&path, &task)?;
             let ended_at = ended.unwrap_or_else(now_stamp);
             validate_time("--ended", &ended_at)?;
@@ -454,14 +451,14 @@ pub(crate) fn batch_command(
                 config,
                 event_log,
                 started,
-                &workspace,
+                &domain,
                 &task,
                 &relative,
                 &content,
                 "batch:finish",
                 BatchOutput {
                     action: "batch_finished".to_owned(),
-                    workspace: workspace.clone(),
+                    domain: domain.clone(),
                     task: task.clone(),
                     path: relative.clone(),
                     batch: Some(batch),
@@ -475,7 +472,7 @@ pub(crate) fn batch_command(
             )
         }
         BatchCommand::Update(BatchUpdateArgs {
-            workspace,
+            domain,
             task,
             batch,
             step,
@@ -489,7 +486,7 @@ pub(crate) fn batch_command(
             {
                 bail!("--step/--result must be a single line");
             }
-            let (_ws_root, path, relative) = batch_file(root, config, &workspace, &task)?;
+            let (_ws_root, path, relative) = batch_file(root, config, &domain, &task)?;
             let mut batches = read_batch(&path, &task)?;
             let entry = find_batch_mut(&mut batches, batch)?;
             if let Some(step) = step {
@@ -508,14 +505,14 @@ pub(crate) fn batch_command(
                 config,
                 event_log,
                 started,
-                &workspace,
+                &domain,
                 &task,
                 &relative,
                 &content,
                 "batch:update",
                 BatchOutput {
                     action: "batch_updated".to_owned(),
-                    workspace: workspace.clone(),
+                    domain: domain.clone(),
                     task: task.clone(),
                     path: relative.clone(),
                     batch: Some(batch),
@@ -529,7 +526,7 @@ pub(crate) fn batch_command(
             )
         }
         BatchCommand::Append(BatchAppendArgs {
-            workspace,
+            domain,
             task,
             batch,
             note,
@@ -543,7 +540,7 @@ pub(crate) fn batch_command(
             if note.contains('\n') {
                 bail!("--note must be a single line; use one append per record");
             }
-            let (workspace_root, path, relative) = batch_file(root, config, &workspace, &task)?;
+            let (domain_root, path, relative) = batch_file(root, config, &domain, &task)?;
             let mut batches = read_batch(&path, &task)?;
             let mut notes = Vec::new();
             if outcome.is_some() && request_id.is_none() {
@@ -561,7 +558,7 @@ pub(crate) fn batch_command(
                     .strip_prefix("L1:")
                     .or_else(|| first.strip_prefix("Ref:"))
             }) {
-                let resolved = resolve_target(&workspace_root, target);
+                let resolved = resolve_target(&domain_root, target);
                 if !resolved.exists {
                     bail!("knowledge target `{target}` in the record does not exist");
                 }
@@ -581,14 +578,14 @@ pub(crate) fn batch_command(
                 config,
                 event_log,
                 started,
-                &workspace,
+                &domain,
                 &task,
                 &relative,
                 &content,
                 "batch:append",
                 BatchOutput {
                     action: "batch_appended".to_owned(),
-                    workspace: workspace.clone(),
+                    domain: domain.clone(),
                     task: task.clone(),
                     path: relative.clone(),
                     batch: Some(batch),
@@ -601,8 +598,8 @@ pub(crate) fn batch_command(
                 notes,
             )
         }
-        BatchCommand::List(BatchListArgs { workspace, task }) => {
-            let (_ws_root, path, relative) = batch_file(root, config, &workspace, &task)?;
+        BatchCommand::List(BatchListArgs { domain, task }) => {
+            let (_ws_root, path, relative) = batch_file(root, config, &domain, &task)?;
             let batches = read_batch(&path, &task)?;
             let views = batches
                 .iter()
@@ -610,7 +607,7 @@ pub(crate) fn batch_command(
                 .collect::<Vec<_>>();
             print_output(&BatchOutput {
                 action: "batch_list".to_owned(),
-                workspace,
+                domain,
                 task,
                 path: relative,
                 batch: None,
@@ -628,12 +625,12 @@ pub(crate) fn batch_command(
             })
         }
         BatchCommand::Remove(BatchRemoveArgs {
-            workspace,
+            domain,
             task,
             batch,
             yes,
         }) => {
-            let (_ws_root, path, relative) = batch_file(root, config, &workspace, &task)?;
+            let (_ws_root, path, relative) = batch_file(root, config, &domain, &task)?;
             let mut batches = read_batch(&path, &task)?;
             if !yes {
                 let entry = batches.iter().find(|entry| entry.number == batch);
@@ -655,14 +652,14 @@ pub(crate) fn batch_command(
                 config,
                 event_log,
                 started,
-                &workspace,
+                &domain,
                 &task,
                 &relative,
                 &content,
                 "batch:remove",
                 BatchOutput {
                     action: "batch_removed".to_owned(),
-                    workspace: workspace.clone(),
+                    domain: domain.clone(),
                     task: task.clone(),
                     path: relative.clone(),
                     batch: Some(batch),
@@ -692,8 +689,8 @@ fn validate_request_id(event_log: Option<&EventLog>, request_id: &str) -> Result
 
 /// Batch summaries for `route`: read `tasks/<task>/batch.md`
 /// (`## 批次 N：<标题>`), falling back to the legacy `batches.md` layout.
-pub(crate) fn task_batch_summaries(workspace_root: &Path, task: &str) -> Vec<(String, String)> {
-    let batch = workspace_root.join(TASKS_DIR).join(task).join(BATCH_FILE);
+pub(crate) fn task_batch_summaries(domain_root: &Path, task: &str) -> Vec<(String, String)> {
+    let batch = domain_root.join(TASKS_DIR).join(task).join(BATCH_FILE);
     if batch.is_file()
         && let Ok(content) = fs::read_to_string(&batch)
     {
@@ -707,7 +704,7 @@ pub(crate) fn task_batch_summaries(workspace_root: &Path, task: &str) -> Vec<(St
             })
             .collect();
     }
-    let legacy = workspace_root.join(TASKS_DIR).join(task).join("batches.md");
+    let legacy = domain_root.join(TASKS_DIR).join(task).join("batches.md");
     if legacy.is_file()
         && let Ok(content) = fs::read_to_string(&legacy)
     {

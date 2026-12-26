@@ -17,7 +17,7 @@ use serde::Serialize;
 
 use crate::{
     cli::ListArgs,
-    config::{Config, require_workspace, split_workspace_path},
+    config::{Config, require_domain, split_domain_path},
     dependency::resolve_target,
     events::{EventLog, emit_command_invocation},
     manifest::read_manifest,
@@ -29,7 +29,7 @@ use crate::{
 #[derive(Debug, Serialize)]
 pub(crate) struct ListOutput {
     mode: String,
-    workspace: String,
+    domain: String,
     count: usize,
     entries: Vec<ListEntry>,
 }
@@ -63,16 +63,15 @@ pub(crate) fn list_command(
     let started = Instant::now();
     ensure_index(root, config)?;
     let vocab = Vocab::load(root)?;
-    let workspace = require_workspace(config, &args.workspace)?;
-    let workspace_root = root.join(&workspace.path);
+    let domain = require_domain(config, &args.domain)?;
+    let domain_root = root.join(&domain.path);
     let index = open_index(root, config)?;
     let fields = Fields::from_schema(&index.schema())?;
 
     let (mode, entries) = if let Some(target) = args.target.as_deref() {
-        let (workspace_name, relative, heading) =
-            parse_list_target(config, &args.workspace, target)?;
-        let target_workspace = require_workspace(config, &workspace_name)?;
-        let target_root = root.join(&target_workspace.path);
+        let (domain_name, relative, heading) = parse_list_target(config, &args.domain, target)?;
+        let target_domain = require_domain(config, &domain_name)?;
+        let target_root = root.join(&target_domain.path);
         let mut target_spec = relative.clone();
         if !heading.is_empty() {
             target_spec.push('#');
@@ -109,7 +108,7 @@ pub(crate) fn list_command(
                 &index,
                 &fields,
                 keyword,
-                std::slice::from_ref(&workspace.name),
+                std::slice::from_ref(&domain.name),
                 &kinds,
                 &[],
                 None,
@@ -120,8 +119,7 @@ pub(crate) fn list_command(
             all_documents(&index, &fields)?
                 .into_iter()
                 .filter(|chunk| {
-                    chunk.workspace == workspace.name
-                        && (kinds.is_empty() || kinds.contains(&chunk.kind))
+                    chunk.domain == domain.name && (kinds.is_empty() || kinds.contains(&chunk.kind))
                 })
                 .take(args.limit.saturating_mul(8))
                 .collect()
@@ -161,12 +159,12 @@ pub(crate) fn list_command(
                     .join(",");
                 let verified_at = group.iter().find_map(|chunk| chunk.verified_at.clone());
                 let canonical_ref = group.iter().find_map(|chunk| chunk.canonical_ref.clone());
-                let content_hash = fs::read_to_string(workspace_root.join(&path))
+                let content_hash = fs::read_to_string(domain_root.join(&path))
                     .ok()
                     .map(|content| content_hash(&content));
                 entries.push(ListEntry {
                     path: path.clone(),
-                    title: document_title(&workspace_root, &path),
+                    title: document_title(&domain_root, &path),
                     kind,
                     status: None,
                     line_start: None,
@@ -195,7 +193,7 @@ pub(crate) fn list_command(
     let count = entries.len();
     let output = ListOutput {
         mode: mode.to_owned(),
-        workspace: args.workspace.clone(),
+        domain: args.domain.clone(),
         count,
         entries,
     };
@@ -205,7 +203,7 @@ pub(crate) fn list_command(
         "list",
         started,
         &manifest,
-        Some(args.workspace.clone()),
+        Some(args.domain.clone()),
         Some(output.count),
     )?;
     print_output(&output)
@@ -213,16 +211,16 @@ pub(crate) fn list_command(
 
 pub(crate) fn parse_list_target(
     config: &Config,
-    default_workspace: &str,
+    default_domain: &str,
     target: &str,
 ) -> Result<(String, String, String)> {
-    let (workspace, rest) = split_workspace_path(config, target);
-    let workspace_name = workspace.unwrap_or_else(|| default_workspace.to_owned());
+    let (domain, rest) = split_domain_path(config, target);
+    let domain_name = domain.unwrap_or_else(|| default_domain.to_owned());
     let (path, heading) = rest.split_once('#').unwrap_or((rest.as_str(), ""));
     if path.trim().is_empty() {
         bail!("list target must include a path: {target}");
     }
-    Ok((workspace_name, path.to_owned(), heading.to_owned()))
+    Ok((domain_name, path.to_owned(), heading.to_owned()))
 }
 
 pub(crate) fn kind_of_path(path: &str) -> String {
@@ -240,8 +238,8 @@ pub(crate) fn kind_of_path(path: &str) -> String {
     .to_owned()
 }
 
-pub(crate) fn document_title(workspace_root: &Path, path: &str) -> String {
-    let Ok(content) = fs::read_to_string(workspace_root.join(path)) else {
+pub(crate) fn document_title(domain_root: &Path, path: &str) -> String {
+    let Ok(content) = fs::read_to_string(domain_root.join(path)) else {
         return Path::new(path)
             .file_stem()
             .and_then(|value| value.to_str())

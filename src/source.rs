@@ -18,11 +18,11 @@ use regex::Regex;
 use walkdir::WalkDir;
 
 use crate::{
-    config::{Config, enabled_workspaces},
+    config::{Config, enabled_domains},
     util::file_hash,
 };
 
-/// Compiled allow/deny pattern set for one workspace.
+/// Compiled allow/deny pattern set for one domain.
 #[derive(Debug)]
 pub(crate) struct IndexPatterns {
     allow: Vec<PatternMatcher>,
@@ -49,7 +49,7 @@ impl PatternMatcher {
     fn new(pattern: &str) -> Result<Self> {
         let normalized = normalize_reference_path(pattern);
         if normalized.starts_with('/') || normalized.split('/').any(|part| part == "..") {
-            bail!("invalid index pattern `{pattern}`: patterns must stay inside the workspace");
+            bail!("invalid index pattern `{pattern}`: patterns must stay inside the domain");
         }
         let trimmed = normalized.trim_end_matches('/');
         if trimmed.contains(['*', '?']) {
@@ -137,7 +137,7 @@ pub(crate) fn glob_to_regex(pattern: &str) -> String {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Chunk {
-    pub(crate) workspace: String,
+    pub(crate) domain: String,
     pub(crate) kind: String,
     pub(crate) path: String,
     pub(crate) heading_path: String,
@@ -171,10 +171,10 @@ pub(crate) fn collect_sources(root: &Path, config: &Config) -> Result<Vec<PathBu
         .map(|path| normalize_reference_path(path))
         .collect::<Vec<_>>();
     let mut sources = Vec::new();
-    for workspace in enabled_workspaces(config) {
-        let workspace_root = root.join(&workspace.path);
-        let patterns = compile_index_patterns(&workspace.index_patterns)?;
-        for entry in WalkDir::new(&workspace_root)
+    for domain in enabled_domains(config) {
+        let domain_root = root.join(&domain.path);
+        let patterns = compile_index_patterns(&domain.index_patterns)?;
+        for entry in WalkDir::new(&domain_root)
             .into_iter()
             .filter_map(Result::ok)
         {
@@ -183,13 +183,13 @@ pub(crate) fn collect_sources(root: &Path, config: &Config) -> Result<Vec<PathBu
             }
             let absolute = entry.path().to_path_buf();
             let relative_root = relative_path(root, &absolute)?;
-            let relative_workspace = relative_path(&workspace_root, &absolute)?;
-            if !patterns.is_indexed(&relative_workspace) {
+            let relative_domain = relative_path(&domain_root, &absolute)?;
+            if !patterns.is_indexed(&relative_domain) {
                 continue;
             }
             if ignored.iter().any(|ignored_path| {
                 path_matches_ignore(&relative_root, ignored_path)
-                    || path_matches_ignore(&relative_workspace, ignored_path)
+                    || path_matches_ignore(&relative_domain, ignored_path)
             }) {
                 continue;
             }
@@ -208,22 +208,18 @@ pub(crate) fn source_hashes(root: &Path, sources: &[PathBuf]) -> Result<BTreeMap
         .collect()
 }
 
-pub(crate) fn parse_source(
-    workspace: &str,
-    relative_path: &str,
-    path: &Path,
-) -> Result<Vec<Chunk>> {
+pub(crate) fn parse_source(domain: &str, relative_path: &str, path: &Path) -> Result<Vec<Chunk>> {
     if relative_path == AGENTS_FILE {
-        parse_agents(workspace, relative_path, path)
+        parse_agents(domain, relative_path, path)
     } else if relative_path.starts_with(MEMORY_PREFIX) {
         let default_kind = classify_memory_kind(path)?;
-        parse_markdown_chunks(workspace, &default_kind, relative_path, path)
+        parse_markdown_chunks(domain, &default_kind, relative_path, path)
     } else if relative_path.starts_with(TASKS_PREFIX) {
-        parse_markdown_chunks(workspace, KIND_TASK_EXPERIENCE, relative_path, path)
+        parse_markdown_chunks(domain, KIND_TASK_EXPERIENCE, relative_path, path)
     } else if relative_path.starts_with(PLANS_PREFIX) {
-        parse_markdown_chunks(workspace, KIND_PLAN, relative_path, path)
+        parse_markdown_chunks(domain, KIND_PLAN, relative_path, path)
     } else if relative_path.starts_with(REFERENCE_PREFIX) {
-        parse_markdown_chunks(workspace, KIND_EXTERNAL_AUTHORITY, relative_path, path)
+        parse_markdown_chunks(domain, KIND_EXTERNAL_AUTHORITY, relative_path, path)
     } else {
         Ok(Vec::new())
     }
@@ -234,7 +230,7 @@ pub(crate) fn external_authorities_from_chunks(chunks: &[Chunk]) -> Vec<Chunk> {
         .iter()
         .filter(|chunk| chunk.kind != KIND_EXTERNAL_AUTHORITY && !chunk.source_urls.is_empty())
         .map(|chunk| Chunk {
-            workspace: chunk.workspace.clone(),
+            domain: chunk.domain.clone(),
             kind: KIND_EXTERNAL_AUTHORITY.to_owned(),
             path: chunk.path.clone(),
             heading_path: format!("{} > 权威外部来源", chunk.heading_path),
@@ -257,13 +253,9 @@ pub(crate) fn external_authorities_from_chunks(chunks: &[Chunk]) -> Vec<Chunk> {
         .collect()
 }
 
-pub(crate) fn parse_agents(
-    workspace: &str,
-    relative_path: &str,
-    path: &Path,
-) -> Result<Vec<Chunk>> {
-    let mut chunks = parse_markdown_chunks(workspace, KIND_STABLE_FACT, relative_path, path)?;
-    let rows = parse_navigation_rows(workspace, path)?;
+pub(crate) fn parse_agents(domain: &str, relative_path: &str, path: &Path) -> Result<Vec<Chunk>> {
+    let mut chunks = parse_markdown_chunks(domain, KIND_STABLE_FACT, relative_path, path)?;
+    let rows = parse_navigation_rows(domain, path)?;
     for row in rows {
         let body = format!(
             "任务主题：{}\n优先加载的 L2 知识：{}\nL3 核验/扩展边界：{}",
@@ -276,9 +268,9 @@ pub(crate) fn parse_agents(
         let environment = extract_environment(&format!("{} {}", row.topic, row.l3_boundary));
         let lifecycle = extract_lifecycle(&format!("{} {}", row.topic, row.l3_boundary));
         let source_urls = extract_urls(&format!("{} {}", row.l2_knowledge, row.l3_boundary));
-        let canonical_ref = format!("{workspace}:{relative_path}#知识导航:{}", row.line_start);
+        let canonical_ref = format!("{domain}:{relative_path}#知识导航:{}", row.line_start);
         chunks.push(Chunk {
-            workspace: workspace.to_owned(),
+            domain: domain.to_owned(),
             kind: KIND_ROUTE.to_owned(),
             path: relative_path.to_owned(),
             heading_path: "知识导航".to_owned(),
@@ -295,7 +287,7 @@ pub(crate) fn parse_agents(
             canonical_ref: Some(canonical_ref.clone()),
         });
         chunks.push(Chunk {
-            workspace: workspace.to_owned(),
+            domain: domain.to_owned(),
             kind: KIND_EXTERNAL_AUTHORITY.to_owned(),
             path: relative_path.to_owned(),
             heading_path: "知识导航 > L3 核验/扩展边界".to_owned(),
@@ -315,7 +307,7 @@ pub(crate) fn parse_agents(
     Ok(chunks)
 }
 
-pub(crate) fn parse_navigation_rows(_workspace: &str, path: &Path) -> Result<Vec<NavigationRow>> {
+pub(crate) fn parse_navigation_rows(_domain: &str, path: &Path) -> Result<Vec<NavigationRow>> {
     let content = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
     let lines = content.lines().collect::<Vec<_>>();
     let mut in_navigation = false;
@@ -380,7 +372,7 @@ pub(crate) fn classify_memory_kind(path: &Path) -> Result<String> {
 }
 
 pub(crate) fn parse_markdown_chunks(
-    workspace: &str,
+    domain: &str,
     kind: &str,
     relative_path: &str,
     path: &Path,
@@ -404,7 +396,7 @@ pub(crate) fn parse_markdown_chunks(
         let body = content.trim().to_owned();
         if !body.is_empty() {
             chunks.push(make_chunk(
-                workspace,
+                domain,
                 kind,
                 relative_path,
                 title.clone(),
@@ -443,7 +435,7 @@ pub(crate) fn parse_markdown_chunks(
         }
         let heading_path = heading_path(&headings, index);
         chunks.push(make_chunk(
-            workspace,
+            domain,
             kind,
             relative_path,
             heading_path,
@@ -459,7 +451,7 @@ pub(crate) fn parse_markdown_chunks(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn make_chunk(
-    workspace: &str,
+    domain: &str,
     kind: &str,
     path: &str,
     heading_path: String,
@@ -471,7 +463,7 @@ pub(crate) fn make_chunk(
 ) -> Chunk {
     let combined = format!("{heading_path}\n{body}");
     Chunk {
-        workspace: workspace.to_owned(),
+        domain: domain.to_owned(),
         kind: kind.to_owned(),
         path: path.to_owned(),
         heading_path,

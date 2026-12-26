@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::{
     cli::ReviewArgs,
-    config::{Config, require_workspace},
+    config::{Config, require_domain},
     events::{EventLog, emit_command_invocation},
     manifest::read_manifest,
     search::{Fields, SearchResult, ensure_index, open_index, search_index},
@@ -19,7 +19,7 @@ use crate::{
 
 #[derive(Debug, Serialize)]
 pub(crate) struct ReviewOutput {
-    workspace: String,
+    domain: String,
     task: String,
     task_path: String,
     sources: Vec<String>,
@@ -45,14 +45,11 @@ pub(crate) fn review_command(
 ) -> Result<()> {
     let started = Instant::now();
     ensure_index(root, config)?;
-    let workspace = require_workspace(config, &args.workspace)?;
-    let workspace_root = root.join(&workspace.path);
-    let task_path = workspace_root
-        .join(TASKS_DIR)
-        .join(&args.task)
-        .join("task.md");
-    let relative_task_path = relative_path(&workspace_root, &task_path)?;
-    let candidates = promotion_candidates(root, config, &workspace.name, &args.task)?;
+    let domain = require_domain(config, &args.domain)?;
+    let domain_root = root.join(&domain.path);
+    let task_path = domain_root.join(TASKS_DIR).join(&args.task).join("task.md");
+    let relative_task_path = relative_path(&domain_root, &task_path)?;
+    let candidates = promotion_candidates(root, config, &domain.name, &args.task)?;
 
     let content = fs::read_to_string(&task_path)?;
     let sources = extract_urls(&content);
@@ -73,7 +70,7 @@ pub(crate) fn review_command(
         );
     }
     let output = ReviewOutput {
-        workspace: workspace.name.clone(),
+        domain: domain.name.clone(),
         task: args.task,
         task_path: relative_task_path,
         sources,
@@ -86,7 +83,7 @@ pub(crate) fn review_command(
         "review",
         started,
         &manifest,
-        Some(output.workspace.clone()),
+        Some(output.domain.clone()),
         Some(output.promotion_candidates.len()),
     )?;
     print_output(&output)
@@ -97,18 +94,18 @@ pub(crate) fn review_command(
 pub(crate) fn promotion_candidates(
     root: &Path,
     config: &Config,
-    workspace_name: &str,
+    domain_name: &str,
     task: &str,
 ) -> Result<Vec<PromotionCandidate>> {
-    let workspace = require_workspace(config, workspace_name)?;
-    let workspace_root = root.join(&workspace.path);
-    let task_path = workspace_root.join(TASKS_DIR).join(task).join("task.md");
+    let domain = require_domain(config, domain_name)?;
+    let domain_root = root.join(&domain.path);
+    let task_path = domain_root.join(TASKS_DIR).join(task).join("task.md");
     if !task_path.is_file() {
         bail!("task record does not exist: {}", task_path.display());
     }
-    let relative_task_path = relative_path(&workspace_root, &task_path)?;
+    let relative_task_path = relative_path(&domain_root, &task_path)?;
     let chunks = parse_markdown_chunks(
-        &workspace.name,
+        &domain.name,
         KIND_TASK_EXPERIENCE,
         &relative_task_path,
         &task_path,
@@ -125,7 +122,7 @@ pub(crate) fn promotion_candidates(
             &index,
             &fields,
             &query,
-            Some(&workspace.name),
+            Some(&domain.name),
             &[KIND_STABLE_FACT.to_owned(), KIND_RUNBOOK.to_owned()],
             &chunk.entities,
             chunk.environment.first().map(String::as_str),

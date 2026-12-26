@@ -267,7 +267,7 @@ pub(crate) fn verify_expected_hash(
     bail!(
         "content hash mismatch for section `{}`: expected {}, current {}. \
          The section changed since the hash was read; retry with `--expected-hash {}` \
-         (get the current hash from `memroute list --workspace <ws> '<path>#<section>' --json`).",
+         (get the current hash from `memroute list --domain <ws> '<path>#<section>' --json`).",
         located.section.title,
         expected,
         current,

@@ -34,7 +34,7 @@ pub(crate) struct Config {
     #[serde(default)]
     pub(crate) ignore_paths: Vec<String>,
     #[serde(default)]
-    pub(crate) workspace: Vec<WorkspaceConfig>,
+    pub(crate) domain: Vec<DomainConfig>,
 }
 
 pub(crate) fn default_index_dir() -> String {
@@ -46,14 +46,14 @@ pub(crate) fn default_manifest_path() -> String {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-pub(crate) struct WorkspaceConfig {
+pub(crate) struct DomainConfig {
     pub(crate) name: String,
     pub(crate) path: String,
     #[serde(default)]
     pub(crate) enabled: bool,
     #[serde(default = "default_preferd_memory_count")]
     pub(crate) preferd_memory_count: usize,
-    /// Index path patterns relative to the workspace root, evaluated as an
+    /// Index path patterns relative to the domain root, evaluated as an
     /// allow list followed by a deny list: a file must match at least one plain
     /// pattern and no `!`-prefixed pattern. Patterns containing glob characters
     /// are matched per file; plain entries match the path itself or any
@@ -84,7 +84,7 @@ pub(crate) fn canonical_or_original(path: PathBuf) -> Result<PathBuf> {
     Ok(fs::canonicalize(&path).unwrap_or(path))
 }
 
-/// Locate the collection root by walking up from `start` and returning the
+/// Locate the workspace root by walking up from `start` and returning the
 /// nearest ancestor directory that contains a `memroute.toml`. This mirrors
 /// git's discovery of `.git` from any subdirectory; a `--root` flag overrides it.
 pub(crate) fn discover_root(start: &Path) -> Option<PathBuf> {
@@ -104,57 +104,54 @@ pub(crate) fn load_config(root: &Path) -> Result<Config> {
     let raw = fs::read_to_string(&config_path)
         .with_context(|| format!("read configuration {}", config_path.display()))?;
     let config: Config = toml::from_str(&raw).context("parse memroute.toml")?;
-    if config.workspace.is_empty() {
-        bail!("memroute.toml must declare at least one [[workspace]] entry");
+    if config.domain.is_empty() {
+        bail!("memroute.toml must declare at least one [[domain]] entry");
     }
     let mut names = HashSet::new();
-    for workspace in &config.workspace {
-        if workspace.name.trim().is_empty() || workspace.path.trim().is_empty() {
-            bail!("workspace name and path must not be empty");
+    for domain in &config.domain {
+        if domain.name.trim().is_empty() || domain.path.trim().is_empty() {
+            bail!("domain name and path must not be empty");
         }
-        if !names.insert(workspace.name.clone()) {
-            bail!("duplicate workspace name `{}`", workspace.name);
+        if !names.insert(domain.name.clone()) {
+            bail!("duplicate domain name `{}`", domain.name);
         }
-        let workspace_root = root.join(&workspace.path);
-        if !workspace_root.is_dir() {
+        let domain_root = root.join(&domain.path);
+        if !domain_root.is_dir() {
             bail!(
-                "workspace `{}` path is not a directory: {}",
-                workspace.name,
-                workspace_root.display()
+                "domain `{}` path is not a directory: {}",
+                domain.name,
+                domain_root.display()
             );
         }
     }
     Ok(config)
 }
 
-pub(crate) fn enabled_workspaces(config: &Config) -> impl Iterator<Item = &WorkspaceConfig> {
-    config
-        .workspace
-        .iter()
-        .filter(|workspace| workspace.enabled)
+pub(crate) fn enabled_domains(config: &Config) -> impl Iterator<Item = &DomainConfig> {
+    config.domain.iter().filter(|domain| domain.enabled)
 }
 
-pub(crate) fn workspace_for_path<'a>(
+pub(crate) fn domain_for_path<'a>(
     root: &Path,
     config: &'a Config,
     path: &Path,
-) -> Result<&'a WorkspaceConfig> {
-    enabled_workspaces(config)
-        .find(|workspace| path.starts_with(root.join(&workspace.path)))
-        .context("source is not under an enabled workspace")
+) -> Result<&'a DomainConfig> {
+    enabled_domains(config)
+        .find(|domain| path.starts_with(root.join(&domain.path)))
+        .context("source is not under an enabled domain")
 }
 
-pub(crate) fn require_workspace<'a>(config: &'a Config, name: &str) -> Result<&'a WorkspaceConfig> {
-    enabled_workspaces(config)
-        .find(|workspace| workspace.name == name)
-        .with_context(|| format!("unknown or disabled workspace `{name}`"))
+pub(crate) fn require_domain<'a>(config: &'a Config, name: &str) -> Result<&'a DomainConfig> {
+    enabled_domains(config)
+        .find(|domain| domain.name == name)
+        .with_context(|| format!("unknown or disabled domain `{name}`"))
 }
 
-pub(crate) fn split_workspace_path(config: &Config, requested: &str) -> (Option<String>, String) {
-    for workspace in enabled_workspaces(config) {
-        let prefix = format!("{}/", workspace.name);
+pub(crate) fn split_domain_path(config: &Config, requested: &str) -> (Option<String>, String) {
+    for domain in enabled_domains(config) {
+        let prefix = format!("{}/", domain.name);
         if let Some(path) = requested.strip_prefix(&prefix) {
-            return (Some(workspace.name.clone()), path.to_owned());
+            return (Some(domain.name.clone()), path.to_owned());
         }
     }
     (None, requested.to_owned())
@@ -176,13 +173,13 @@ mod tests {
         assert_eq!(discover_root(&nested), Some(root));
     }
 
-    /// A nested collection wins over an outer one, like a nested git repository.
+    /// A nested workspace wins over an outer one, like a nested git repository.
     #[test]
     fn discover_root_nearest_match_wins() {
         let tmp = TempDir::new().unwrap();
         let outer = fs::canonicalize(tmp.path()).unwrap();
         fs::write(outer.join(CONFIG_FILE), "").unwrap();
-        let inner = outer.join("team/collection");
+        let inner = outer.join("team/workspace");
         fs::create_dir_all(&inner).unwrap();
         fs::write(inner.join(CONFIG_FILE), "").unwrap();
         assert_eq!(discover_root(&inner), Some(inner));

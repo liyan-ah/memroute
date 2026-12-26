@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::{
     cli::ImpactArgs,
-    config::{Config, split_workspace_path},
+    config::{Config, split_domain_path},
     events::{EventLog, emit_command_invocation},
     manifest::read_manifest,
     search::{Fields, SearchResult, ensure_index, open_index, search_exact_path, search_scoped},
@@ -34,11 +34,11 @@ pub(crate) fn impact_command(
     let index = open_index(root, config)?;
     let fields = Fields::from_schema(&index.schema())?;
     let requested = normalize_reference_path(&args.path);
-    let (workspace_filter, path_filter) = split_workspace_path(config, &requested);
+    let (domain_filter, path_filter) = split_domain_path(config, &requested);
     let affected_chunks = search_exact_path(
         &index,
         &fields,
-        workspace_filter.as_deref(),
+        domain_filter.as_deref(),
         &path_filter,
         MAX_TOPICS,
     )?;
@@ -52,7 +52,7 @@ pub(crate) fn impact_command(
         &index,
         &fields,
         &name_terms,
-        &workspace_filter.clone().into_iter().collect::<Vec<_>>(),
+        &domain_filter.clone().into_iter().collect::<Vec<_>>(),
         &[KIND_ROUTE.to_owned()],
         &[],
         None,
@@ -66,7 +66,7 @@ pub(crate) fn impact_command(
     ];
     if affected_chunks.is_empty() {
         notes.push(
-            "No indexed chunk has this exact path. Run `memroute index` after adding a source, or check the workspace prefix."
+            "No indexed chunk has this exact path. Run `memroute index` after adding a source, or check the domain prefix."
                 .to_owned(),
         );
     }
@@ -82,7 +82,7 @@ pub(crate) fn impact_command(
         "impact",
         started,
         &manifest,
-        workspace_filter,
+        domain_filter,
         Some(output.affected_chunks.len()),
     )?;
     print_output(&output)

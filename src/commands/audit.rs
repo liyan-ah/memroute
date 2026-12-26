@@ -16,7 +16,7 @@ use walkdir::WalkDir;
 
 use crate::{
     cli::AuditArgs,
-    config::{Config, PREFERD_MEMORY_COUNT, enabled_workspaces, workspace_for_path},
+    config::{Config, PREFERD_MEMORY_COUNT, domain_for_path, enabled_domains},
     dependency::{parse_declarations, resolve_target},
     events::{EventLog, emit_command_invocation},
     manifest::read_manifest,
@@ -41,7 +41,7 @@ pub(crate) struct AuditOutput {
 }
 
 /// Result of validating inline `@sha256:<hex>` fingerprints on `## 依赖`
-/// declarations across all workspace documents.
+/// declarations across all domain documents.
 #[derive(Debug, Serialize, Default)]
 pub(crate) struct FingerprintAuditReport {
     checked: usize,
@@ -52,7 +52,7 @@ pub(crate) struct FingerprintAuditReport {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct FingerprintCheck {
-    workspace: String,
+    domain: String,
     declared_by: String,
     target: String,
     expected_sha256: String,
@@ -78,7 +78,7 @@ pub(crate) struct RefAuditReport {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct RefIssue {
-    workspace: String,
+    domain: String,
     declared_by: String,
     target: String,
     message: String,
@@ -93,19 +93,19 @@ pub(crate) fn audit_references(root: &Path, config: &Config, deep: bool) -> Resu
     let mut declaration_count = 0usize;
     let mut unverified_external = 0usize;
     for source in sources {
-        let Ok(workspace) = workspace_for_path(root, config, &source) else {
+        let Ok(domain) = domain_for_path(root, config, &source) else {
             continue;
         };
-        let workspace_root = root.join(&workspace.path);
-        let relative = relative_path(&workspace_root, &source).unwrap_or_default();
+        let domain_root = root.join(&domain.path);
+        let relative = relative_path(&domain_root, &source).unwrap_or_default();
         let content = fs::read_to_string(&source).unwrap_or_default();
         let declarations = parse_declarations(&content);
         for declaration in &declarations {
             declaration_count += 1;
-            let resolved = resolve_target(&workspace_root, &declaration.target);
+            let resolved = resolve_target(&domain_root, &declaration.target);
             if !resolved.exists || (resolved.heading_requested && !resolved.heading_found) {
                 broken.push(RefIssue {
-                    workspace: workspace.name.clone(),
+                    domain: domain.name.clone(),
                     declared_by: relative.clone(),
                     target: declaration.target.clone(),
                     message: "declared knowledge point does not resolve".to_owned(),
@@ -125,10 +125,10 @@ pub(crate) fn audit_references(root: &Path, config: &Config, deep: bool) -> Resu
             && days_old > REF_TTL_DAYS
             && !stale
                 .iter()
-                .any(|issue| issue.workspace == workspace.name && issue.declared_by == relative)
+                .any(|issue| issue.domain == domain.name && issue.declared_by == relative)
         {
             stale.push(RefIssue {
-                        workspace: workspace.name.clone(),
+                        domain: domain.name.clone(),
                         declared_by: relative,
                         target: "verified_at".to_owned(),
                         message: format!(
@@ -151,26 +151,26 @@ pub(crate) fn audit_references(root: &Path, config: &Config, deep: bool) -> Resu
 }
 
 /// Validate inline `@sha256:<hex>` fingerprints on every `## 依赖` declaration
-/// found in indexed workspace documents.
+/// found in indexed domain documents.
 pub(crate) fn audit_fingerprints(root: &Path, config: &Config) -> Result<FingerprintAuditReport> {
     let sources = collect_sources(root, config)?;
     let mut report = FingerprintAuditReport::default();
     for source in sources {
-        let Ok(workspace) = workspace_for_path(root, config, &source) else {
+        let Ok(domain) = domain_for_path(root, config, &source) else {
             continue;
         };
-        let workspace_root = root.join(&workspace.path);
-        let relative = relative_path(&workspace_root, &source).unwrap_or_default();
+        let domain_root = root.join(&domain.path);
+        let relative = relative_path(&domain_root, &source).unwrap_or_default();
         let content = fs::read_to_string(&source).unwrap_or_default();
         for declaration in parse_declarations(&content) {
             let Some(expected) = declaration.expected_sha256.as_ref() else {
                 continue;
             };
             report.checked += 1;
-            let resolved = resolve_target(&workspace_root, &declaration.target);
+            let resolved = resolve_target(&domain_root, &declaration.target);
             if !resolved.exists || (resolved.heading_requested && !resolved.heading_found) {
                 report.broken.push(FingerprintCheck {
-                    workspace: workspace.name.clone(),
+                    domain: domain.name.clone(),
                     declared_by: relative.clone(),
                     target: declaration.target.clone(),
                     expected_sha256: expected.clone(),
@@ -180,7 +180,7 @@ pub(crate) fn audit_fingerprints(root: &Path, config: &Config) -> Result<Fingerp
             }
             let current = resolved.body.as_ref().map(|body| content_hash(body));
             let check = FingerprintCheck {
-                workspace: workspace.name.clone(),
+                domain: domain.name.clone(),
                 declared_by: relative.clone(),
                 target: declaration.target.clone(),
                 expected_sha256: expected.clone(),
@@ -222,7 +222,7 @@ pub(crate) const fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct AuditIssue {
-    workspace: String,
+    domain: String,
     source_path: String,
     line: u64,
     reference: String,
@@ -245,12 +245,12 @@ pub(crate) fn audit_command(
 
     let mut issues = Vec::new();
     let mut referenced_memory = BTreeSet::new();
-    for workspace in enabled_workspaces(config) {
-        let workspace_root = root.join(&workspace.path);
-        let agents_path = workspace_root.join(AGENTS_FILE);
+    for domain in enabled_domains(config) {
+        let domain_root = root.join(&domain.path);
+        let agents_path = domain_root.join(AGENTS_FILE);
         if !agents_path.is_file() {
             issues.push(AuditIssue {
-                workspace: workspace.name.clone(),
+                domain: domain.name.clone(),
                 source_path: AGENTS_FILE.to_owned(),
                 line: 0,
                 reference: String::new(),
@@ -258,18 +258,18 @@ pub(crate) fn audit_command(
             });
             continue;
         }
-        let rows = parse_navigation_rows(&workspace.name, &agents_path)?;
+        let rows = parse_navigation_rows(&domain.name, &agents_path)?;
         for row in rows {
             for reference in extract_markdown_paths(&row.l2_knowledge) {
                 let normalized = normalize_reference_path(&reference);
                 if normalized.starts_with(MEMORY_PREFIX) {
-                    referenced_memory.insert(format!("{}/{}", workspace.name, normalized));
+                    referenced_memory.insert(format!("{}/{}", domain.name, normalized));
                 }
                 if normalized.starts_with(TASKS_PREFIX) || normalized.starts_with(MEMORY_PREFIX) {
-                    let target = workspace_root.join(&normalized);
+                    let target = domain_root.join(&normalized);
                     if !target.is_file() {
                         issues.push(AuditIssue {
-                            workspace: workspace.name.clone(),
+                            domain: domain.name.clone(),
                             source_path: AGENTS_FILE.to_owned(),
                             line: row.line_start,
                             reference: normalized,
@@ -285,9 +285,9 @@ pub(crate) fn audit_command(
     let mut memory_file_count = BTreeMap::new();
     let mut memory_preferd_file_count = BTreeMap::new();
     let mut un_routed_memory_files = Vec::new();
-    for workspace in enabled_workspaces(config) {
-        let workspace_root = root.join(&workspace.path);
-        let memory_root = workspace_root.join(MEMORY_DIR);
+    for domain in enabled_domains(config) {
+        let domain_root = root.join(&domain.path);
+        let memory_root = domain_root.join(MEMORY_DIR);
         let mut count = 0;
         if memory_root.is_dir() {
             for entry in WalkDir::new(&memory_root)
@@ -296,26 +296,26 @@ pub(crate) fn audit_command(
             {
                 if entry.file_type().is_file() && is_markdown(entry.path()) {
                     count += 1;
-                    let relative = relative_path(&workspace_root, entry.path())?;
-                    let key = format!("{}/{}", workspace.name, relative);
+                    let relative = relative_path(&domain_root, entry.path())?;
+                    let key = format!("{}/{}", domain.name, relative);
                     if !referenced_memory.contains(&key) {
                         un_routed_memory_files.push(key);
                     }
                 }
             }
         }
-        memory_file_count.insert(workspace.name.clone(), count);
-        memory_preferd_file_count.insert(workspace.name.clone(), workspace.preferd_memory_count);
+        memory_file_count.insert(domain.name.clone(), count);
+        memory_preferd_file_count.insert(domain.name.clone(), domain.preferd_memory_count);
     }
 
     let mut warnings = Vec::new();
-    for (workspace, count) in &memory_file_count {
+    for (domain, count) in &memory_file_count {
         let prefered = memory_preferd_file_count
-            .get(workspace)
+            .get(domain)
             .unwrap_or(&PREFERD_MEMORY_COUNT);
         if *count > *prefered {
             warnings.push(format!(
-                "workspace `{workspace}` has {count} memory files > {prefered}; reassess whether small-scale retrieval remains sufficient"
+                "domain `{domain}` has {count} memory files > {prefered}; reassess whether small-scale retrieval remains sufficient"
             ));
         }
     }

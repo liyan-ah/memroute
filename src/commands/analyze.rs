@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::{
     cli::{AnalyzeArgs, FeedbackOutcome},
-    config::{Config, require_workspace},
+    config::{Config, require_domain},
     events::{EventLog, LoggedEvent, ParsedEventLog, RouteInvocationEvent, parse_event_log},
     util::print_output,
 };
@@ -30,7 +30,7 @@ pub(crate) struct AnalysisMetrics {
     command_invocations: BTreeMap<String, usize>,
     command_duration_millis: BTreeMap<String, DurationSummary>,
     route_count: usize,
-    routes_by_workspace: BTreeMap<String, usize>,
+    routes_by_domain: BTreeMap<String, usize>,
     routes_by_risk: BTreeMap<String, usize>,
     routes_with_l2_context: usize,
     l2_route_coverage_percent: Option<f64>,
@@ -77,17 +77,17 @@ pub(crate) fn analyze_command(
     let event_log = event_log.context(
         "analyze requires the local event log; omit `--no-event-log` and use the event log that contains route and feedback records",
     )?;
-    if let Some(workspace) = args.workspace.as_deref() {
-        require_workspace(config, workspace)?;
+    if let Some(domain) = args.domain.as_deref() {
+        require_domain(config, domain)?;
     }
     let parsed = parse_event_log(&event_log.path)?;
-    let output = analyze_events(parsed, args.workspace.as_deref());
+    let output = analyze_events(parsed, args.domain.as_deref());
     print_output(&output)
 }
 
 pub(crate) fn analyze_events(
     parsed: ParsedEventLog,
-    workspace_filter: Option<&str>,
+    domain_filter: Option<&str>,
 ) -> AnalysisOutput {
     let ParsedEventLog {
         events,
@@ -109,7 +109,7 @@ pub(crate) fn analyze_events(
             LoggedEvent::RouteInvoked(route) => Some(route),
             _ => None,
         })
-        .filter(|route| workspace_filter.is_none_or(|workspace| route.workspace == workspace))
+        .filter(|route| domain_filter.is_none_or(|domain| route.domain == domain))
         .collect::<Vec<_>>();
     let route_ids = routes
         .iter()
@@ -117,7 +117,7 @@ pub(crate) fn analyze_events(
         .collect::<HashSet<_>>();
 
     let (command_invocations, command_duration_millis) =
-        summarize_command_events(&events, workspace_filter);
+        summarize_command_events(&events, domain_filter);
     let route_summary = summarize_route_events(&routes);
     let feedback_summary =
         summarize_feedback_events(&events, &all_route_ids, &route_ids, &route_summary);
@@ -133,7 +133,7 @@ pub(crate) fn analyze_events(
         command_invocations,
         command_duration_millis,
         route_count: routes.len(),
-        routes_by_workspace: route_summary.routes_by_workspace,
+        routes_by_domain: route_summary.routes_by_domain,
         routes_by_risk: route_summary.routes_by_risk,
         routes_with_l2_context: route_summary.routes_with_l2_context,
         l2_route_coverage_percent: percentage(route_summary.routes_with_l2_context, routes.len()),
@@ -171,21 +171,20 @@ pub(crate) fn analyze_events(
             concatenated_event_lines,
             malformed_line_count,
         },
-        conclusion: effectiveness_conclusion(&metrics, workspace_filter, malformed_line_count),
+        conclusion: effectiveness_conclusion(&metrics, domain_filter, malformed_line_count),
         metrics,
     }
 }
 
 pub(crate) fn summarize_command_events(
     events: &[LoggedEvent],
-    workspace_filter: Option<&str>,
+    domain_filter: Option<&str>,
 ) -> (BTreeMap<String, usize>, BTreeMap<String, DurationSummary>) {
     let mut command_invocations = BTreeMap::new();
     let mut command_durations = BTreeMap::<String, Vec<u64>>::new();
     for command in events.iter().filter_map(|event| match event {
         LoggedEvent::CommandInvoked(command)
-            if workspace_filter
-                .is_none_or(|workspace| command.workspace.as_deref() == Some(workspace)) =>
+            if domain_filter.is_none_or(|domain| command.domain.as_deref() == Some(domain)) =>
         {
             Some(command)
         }
@@ -220,7 +219,7 @@ pub(crate) fn summarize_command_events(
 
 #[derive(Default)]
 pub(crate) struct RouteSummary {
-    routes_by_workspace: BTreeMap<String, usize>,
+    routes_by_domain: BTreeMap<String, usize>,
     routes_by_risk: BTreeMap<String, usize>,
     candidate_kinds: BTreeMap<(String, String), String>,
     routes_with_l2_context: usize,
@@ -234,8 +233,8 @@ pub(crate) fn summarize_route_events(routes: &[&RouteInvocationEvent]) -> RouteS
     let mut summary = RouteSummary::default();
     for route in routes {
         *summary
-            .routes_by_workspace
-            .entry(route.workspace.clone())
+            .routes_by_domain
+            .entry(route.domain.clone())
             .or_default() += 1;
         *summary
             .routes_by_risk
@@ -341,12 +340,12 @@ pub(crate) fn summarize_feedback_events(
 #[allow(clippy::too_many_lines)]
 pub(crate) fn effectiveness_conclusion(
     metrics: &AnalysisMetrics,
-    workspace_filter: Option<&str>,
+    domain_filter: Option<&str>,
     malformed_line_count: usize,
 ) -> EffectivenessConclusion {
-    let scope = workspace_filter.map_or_else(
-        || "collection".to_owned(),
-        |workspace| format!("workspace `{workspace}`"),
+    let scope = domain_filter.map_or_else(
+        || "workspace".to_owned(),
+        |domain| format!("domain `{domain}`"),
     );
     if metrics.route_count == 0 {
         return EffectivenessConclusion {
@@ -505,7 +504,7 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn analysis_reports_metrics_and_effectiveness_for_workspace() {
+    fn analysis_reports_metrics_and_effectiveness_for_domain() {
         let parsed = ParsedEventLog {
             physical_line_count: 4,
             concatenated_event_lines: 0,
@@ -518,7 +517,7 @@ mod tests {
                     command: "route".to_owned(),
                     duration_millis: 25,
                     index_fingerprint: "sha256:index".to_owned(),
-                    workspace: Some("demo".to_owned()),
+                    domain: Some("demo".to_owned()),
                     result_count: Some(2),
                 }),
                 LoggedEvent::RouteInvoked(RouteInvocationEvent {
@@ -527,7 +526,7 @@ mod tests {
                     timestamp_epoch_millis: 2,
                     request_id: "route_demo".to_owned(),
                     task_id: None,
-                    workspace: "demo".to_owned(),
+                    domain: "demo".to_owned(),
                     intent_fingerprint: None,
                     risk: "high".to_owned(),
                     scopes: vec!["demo".to_owned()],

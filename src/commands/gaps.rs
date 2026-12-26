@@ -23,7 +23,7 @@ pub(crate) struct GapsOutput {
 #[derive(Debug, Serialize)]
 pub(crate) struct GapEntry {
     pub(crate) request_id: String,
-    pub(crate) workspace: String,
+    pub(crate) domain: String,
     pub(crate) task_id: Option<String>,
     pub(crate) timestamp: String,
     pub(crate) candidates: usize,
@@ -58,14 +58,14 @@ pub(crate) fn gaps_command(
         else {
             continue;
         };
-        if let Some(workspace) = args.workspace.as_deref()
-            && route.workspace != workspace
+        if let Some(domain) = args.domain.as_deref()
+            && route.domain != domain
         {
             continue;
         }
         gaps.push(GapEntry {
             request_id: feedback.request_id.clone(),
-            workspace: route.workspace.clone(),
+            domain: route.domain.clone(),
             task_id: route.task_id.clone(),
             timestamp: datetime_from_epoch(feedback.timestamp_epoch_millis / 1000),
             candidates: route.l1_context.len() + route.l2_context.len() + route.refs.len(),

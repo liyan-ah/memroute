@@ -42,7 +42,7 @@ fn run(cli: Cli) -> Result<()> {
         config::discover_root(&start).ok_or_else(|| {
             anyhow::anyhow!(
                 "no memroute.toml found in {} or any ancestor directory; \
-                 pass --root <collection-root>",
+                 pass --root <workspace-root>",
                 start.display()
             )
         })?

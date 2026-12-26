@@ -20,14 +20,14 @@ use serde::{Deserialize, Serialize};
     about = "A portable local Tantivy knowledge router for agent workspaces"
 )]
 pub(crate) struct Cli {
-    /// Workspace collection root containing memroute.toml and named workspaces.
+    /// Workspace root containing memroute.toml and named domains.
     /// When omitted, the nearest memroute.toml is discovered upward from the
     /// current directory.
     #[arg(long, global = true)]
     pub(crate) root: Option<PathBuf>,
 
     /// Local JSONL event log; `off` disables logging. Relative paths resolve from the
-    /// collection root. Feedback is unavailable when logging is disabled.
+    /// workspace root. Feedback is unavailable when logging is disabled.
     #[arg(
         long,
         global = true,
@@ -69,7 +69,7 @@ pub(crate) enum Command {
     Review(ReviewArgs),
     /// Show index documents affected by a source path, plus dependent plans/tasks.
     Impact(ImpactArgs),
-    /// Show build provenance, collection layout, and index freshness.
+    /// Show build provenance, workspace layout, and index freshness.
     Status(StatusArgs),
     /// Assemble one-call context for a task (goal, dependencies, batches).
     TaskContext(TaskContextArgs),
@@ -112,7 +112,7 @@ pub(crate) enum CreateCommand {
     /// Create `memory/<topic>.md` (kind `stable_fact` or `runbook`).
     Memory {
         #[arg(long)]
-        workspace: String,
+        domain: String,
         #[arg(long)]
         topic: String,
         /// Memory kind: `stable_fact` or `runbook`.
@@ -137,7 +137,7 @@ pub(crate) enum CreateCommand {
     /// Create `tasks/<task>/task.md`, `scripts/<task>/`, and optionally `batch.md`.
     Task {
         #[arg(long)]
-        workspace: String,
+        domain: String,
         #[arg(long)]
         task: String,
         #[arg(long, allow_hyphen_values = true)]
@@ -162,7 +162,7 @@ pub(crate) enum CreateCommand {
     /// Create `plans/<scenario>/plan.md`.
     Plan {
         #[arg(long)]
-        workspace: String,
+        domain: String,
         #[arg(long)]
         scenario: String,
         #[arg(long, allow_hyphen_values = true)]
@@ -179,7 +179,7 @@ pub(crate) enum CreateCommand {
     /// Create `reference/<name>.md` and refresh the index.
     Ref {
         #[arg(long)]
-        workspace: String,
+        domain: String,
         #[arg(long = "ref", value_name = "REF_NAME")]
         name: String,
         #[arg(long, allow_hyphen_values = true)]
@@ -210,7 +210,7 @@ pub(crate) enum UpdateCommand {
     /// Update `memory/<topic>.md` sections or metadata header.
     Memory {
         #[arg(long)]
-        workspace: String,
+        domain: String,
         #[arg(long)]
         topic: String,
         #[command(flatten)]
@@ -229,7 +229,7 @@ pub(crate) enum UpdateCommand {
     /// Update `tasks/<task>/task.md` sections or dependency declarations.
     Task {
         #[arg(long)]
-        workspace: String,
+        domain: String,
         #[arg(long)]
         task: String,
         #[command(flatten)]
@@ -253,7 +253,7 @@ pub(crate) enum UpdateCommand {
     /// Update `plans/<scenario>/plan.md` sections or dependency declarations.
     Plan {
         #[arg(long)]
-        workspace: String,
+        domain: String,
         #[arg(long)]
         scenario: String,
         #[command(flatten)]
@@ -274,7 +274,7 @@ pub(crate) enum UpdateCommand {
     /// Update `reference/<name>.md` sections, metadata, or verification date.
     Ref {
         #[arg(long)]
-        workspace: String,
+        domain: String,
         #[arg(long = "ref", value_name = "REF_NAME")]
         name: String,
         #[command(flatten)]
@@ -353,7 +353,7 @@ pub(crate) enum DeleteCommand {
     /// Delete `memory/<topic>.md` or any of its sections (fixed, custom, or nested).
     Memory {
         #[arg(long)]
-        workspace: String,
+        domain: String,
         #[arg(long)]
         topic: String,
         #[arg(long)]
@@ -369,7 +369,7 @@ pub(crate) enum DeleteCommand {
     /// Delete `tasks/<task>/task.md`; `batch.md` and `scripts/` need explicit flags.
     Task {
         #[arg(long)]
-        workspace: String,
+        domain: String,
         #[arg(long)]
         task: String,
         #[arg(long)]
@@ -388,7 +388,7 @@ pub(crate) enum DeleteCommand {
     /// Delete `plans/<scenario>/plan.md` and its plan-state snapshot.
     Plan {
         #[arg(long)]
-        workspace: String,
+        domain: String,
         #[arg(long)]
         scenario: String,
         #[arg(long)]
@@ -401,7 +401,7 @@ pub(crate) enum DeleteCommand {
     /// Delete `reference/<name>.md`.
     Ref {
         #[arg(long)]
-        workspace: String,
+        domain: String,
         #[arg(long = "ref", value_name = "REF_NAME")]
         name: String,
         #[arg(long)]
@@ -438,7 +438,7 @@ pub(crate) enum BatchCommand {
 #[derive(Args, Debug)]
 pub(crate) struct BatchAddArgs {
     #[arg(long)]
-    pub(crate) workspace: String,
+    pub(crate) domain: String,
     #[arg(long)]
     pub(crate) task: String,
     #[arg(long)]
@@ -454,7 +454,7 @@ pub(crate) struct BatchAddArgs {
 #[derive(Args, Debug)]
 pub(crate) struct BatchFinishArgs {
     #[arg(long)]
-    pub(crate) workspace: String,
+    pub(crate) domain: String,
     #[arg(long)]
     pub(crate) task: String,
     #[arg(long)]
@@ -469,7 +469,7 @@ pub(crate) struct BatchFinishArgs {
 #[derive(Args, Debug)]
 pub(crate) struct BatchUpdateArgs {
     #[arg(long)]
-    pub(crate) workspace: String,
+    pub(crate) domain: String,
     #[arg(long)]
     pub(crate) task: String,
     #[arg(long)]
@@ -483,7 +483,7 @@ pub(crate) struct BatchUpdateArgs {
 #[derive(Args, Debug)]
 pub(crate) struct BatchAppendArgs {
     #[arg(long)]
-    pub(crate) workspace: String,
+    pub(crate) domain: String,
     #[arg(long)]
     pub(crate) task: String,
     #[arg(long)]
@@ -500,7 +500,7 @@ pub(crate) struct BatchAppendArgs {
 #[derive(Args, Debug)]
 pub(crate) struct BatchListArgs {
     #[arg(long)]
-    pub(crate) workspace: String,
+    pub(crate) domain: String,
     #[arg(long)]
     pub(crate) task: String,
 }
@@ -508,7 +508,7 @@ pub(crate) struct BatchListArgs {
 #[derive(Args, Debug)]
 pub(crate) struct BatchRemoveArgs {
     #[arg(long)]
-    pub(crate) workspace: String,
+    pub(crate) domain: String,
     #[arg(long)]
     pub(crate) task: String,
     #[arg(long)]
@@ -539,9 +539,9 @@ pub(crate) struct RouteArgs {
     #[arg(required = true, num_args = 1..)]
     pub(crate) query: Vec<String>,
 
-    /// Owning workspace (first) plus optional included workspaces; omit for all.
+    /// Owning domain (first) plus optional included domains; omit for all.
     #[arg(long)]
-    pub(crate) workspace: Vec<String>,
+    pub(crate) domain: Vec<String>,
 
     /// Task action, such as create, investigate, migrate, validate, or retire.
     #[arg(long)]
@@ -583,12 +583,12 @@ pub(crate) struct RouteArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct ListArgs {
-    /// Target knowledge point: `<workspace>/<path>#<heading>` or `<path>#<heading>`.
+    /// Target knowledge point: `<domain>/<path>#<heading>` or `<path>#<heading>`.
     pub(crate) target: Option<String>,
 
-    /// Workspace declared in memroute.toml.
+    /// Domain declared in memroute.toml.
     #[arg(long)]
-    pub(crate) workspace: String,
+    pub(crate) domain: String,
 
     /// Limit results to selected content kinds. May be supplied more than once.
     #[arg(long = "kind", value_enum)]
@@ -618,7 +618,7 @@ pub(crate) struct AuditArgs {
     pub(crate) refs: bool,
 
     /// Validate inline content fingerprints (`@sha256:<hex>`) declared in
-    /// `## 依赖` sections of every workspace document.
+    /// `## 依赖` sections of every domain document.
     #[arg(long)]
     pub(crate) fingerprints: bool,
 
@@ -634,7 +634,7 @@ pub(crate) struct StatusArgs {}
 #[derive(Args, Debug)]
 pub(crate) struct TaskContextArgs {
     #[arg(long)]
-    pub(crate) workspace: String,
+    pub(crate) domain: String,
     #[arg(long)]
     pub(crate) task: String,
 }
@@ -642,7 +642,7 @@ pub(crate) struct TaskContextArgs {
 #[derive(Args, Debug)]
 pub(crate) struct FinishTaskArgs {
     #[arg(long)]
-    pub(crate) workspace: String,
+    pub(crate) domain: String,
     #[arg(long)]
     pub(crate) task: String,
 }
@@ -650,7 +650,7 @@ pub(crate) struct FinishTaskArgs {
 #[derive(Args, Debug)]
 pub(crate) struct PromptArgs {
     #[arg(long)]
-    pub(crate) workspace: String,
+    pub(crate) domain: String,
     #[arg(long)]
     pub(crate) task: String,
 }
@@ -677,7 +677,7 @@ pub(crate) enum SessionCommand {
 #[derive(Args, Debug)]
 pub(crate) struct SessionBeginArgs {
     #[arg(long)]
-    pub(crate) workspace: String,
+    pub(crate) domain: String,
     #[arg(long)]
     pub(crate) task: String,
 }
@@ -693,16 +693,16 @@ pub(crate) struct SessionListArgs {}
 
 #[derive(Args, Debug)]
 pub(crate) struct GapsArgs {
-    /// Restrict the report to one workspace.
+    /// Restrict the report to one domain.
     #[arg(long)]
-    pub(crate) workspace: Option<String>,
+    pub(crate) domain: Option<String>,
 }
 
 #[derive(Args, Debug)]
 pub(crate) struct ReviewArgs {
-    /// Workspace containing the task.
+    /// Domain containing the task.
     #[arg(long)]
-    pub(crate) workspace: String,
+    pub(crate) domain: String,
 
     /// Task name, relative to tasks/.
     #[arg(long)]
@@ -711,7 +711,7 @@ pub(crate) struct ReviewArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct ImpactArgs {
-    /// Relative source path, optionally prefixed with `<workspace>/`.
+    /// Relative source path, optionally prefixed with `<domain>/`.
     pub(crate) path: String,
 }
 
@@ -744,9 +744,9 @@ pub(crate) struct FeedbackArgs {
 
 #[derive(Args, Clone, Debug)]
 pub(crate) struct AnalyzeArgs {
-    /// Limit metrics to one workspace declared in memroute.toml.
+    /// Limit metrics to one domain declared in memroute.toml.
     #[arg(long)]
-    pub(crate) workspace: Option<String>,
+    pub(crate) domain: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -783,9 +783,9 @@ pub(crate) enum VocabCommand {
     },
     /// Dictionary summary: counts, dead entries, and overlapping entity terms.
     Stats {
-        /// Workspace whose sources are scanned for usage.
+        /// Domain whose sources are scanned for usage.
         #[arg(long)]
-        workspace: Option<String>,
+        domain: Option<String>,
     },
     /// Export the dictionaries as a JSON snapshot.
     Export { path: PathBuf },
@@ -805,13 +805,13 @@ pub(crate) enum PlanCommand {
     Check {
         scenario: String,
         #[arg(long)]
-        workspace: String,
+        domain: String,
     },
     /// Rebind a plan dependency to the current state or a new target.
     Rebind {
         scenario: String,
         #[arg(long)]
-        workspace: String,
+        domain: String,
         /// Dependency selector: exact declaration target, or 1-based index.
         #[arg(long)]
         dep: String,
