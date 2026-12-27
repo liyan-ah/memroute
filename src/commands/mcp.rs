@@ -263,6 +263,9 @@ fn require_action(arguments: &Value, tool: &str, allowed: &str) -> Result<String
 fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<String>), RpcError> {
     let mut args = Vec::new();
     let mut stdin_body: Option<String> = None;
+    // Global options come before the subcommand; they apply to every tool.
+    push_optional(&mut args, "--event-log", arguments.get("event_log"));
+    push_flag(&mut args, "--no-index", arguments.get("no_index"));
     match name {
         "route" => {
             let query = arguments
@@ -279,11 +282,16 @@ fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<Stri
             push_optional(&mut args, "--risk", arguments.get("risk"));
             push_optional(&mut args, "--excerpt", arguments.get("excerpt"));
             push_flag(&mut args, "--lookup", arguments.get("lookup"));
+            push_optional(&mut args, "--session", arguments.get("session"));
+            push_optional(&mut args, "--task-id", arguments.get("task_id"));
         }
         "list" => {
             args.push("list".to_owned());
             push_optional(&mut args, "--domain", arguments.get("domain"));
             push_optional(&mut args, "--kind", arguments.get("kind"));
+            push_repeated(&mut args, "--kind", arguments.get("kinds"));
+            push_optional(&mut args, "--keyword", arguments.get("keyword"));
+            push_optional(&mut args, "--limit", arguments.get("limit"));
             push_flag(&mut args, "--detail", arguments.get("detail"));
             push_flag(&mut args, "--paths-only", arguments.get("paths_only"));
             if let Some(target) = arguments.get("target").and_then(Value::as_str) {
@@ -316,6 +324,7 @@ fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<Stri
                 arguments.get("chunk_ids_file"),
             );
             push_repeated(&mut args, "--chunk", arguments.get("chunk"));
+            push_optional(&mut args, "--session", arguments.get("session"));
         }
         "audit" => {
             args.push("audit".to_owned());
@@ -534,7 +543,9 @@ fn tool_definitions() -> Vec<Value> {
                     "limit": { "type": "integer", "minimum": 3, "maximum": 8 },
                     "risk": { "type": "string", "enum": ["low", "normal", "high"] },
                     "excerpt": { "type": "string", "enum": ["full", "none"] },
-                    "lookup": { "type": "boolean" }
+                    "lookup": { "type": "boolean" },
+                    "session": string_property("Associate this route with an open session"),
+                    "task_id": string_property("Opaque, non-sensitive identifier used only to group local route metrics")
                 },
                 "required": ["query"]
             }),
@@ -547,6 +558,9 @@ fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "domain": string_property("Domain to list"),
                     "kind": { "type": "string", "enum": ["route", "stable_fact", "runbook", "task_experience", "plan", "external_authority"] },
+                    "kinds": string_array_property("Repeatable content-kind filter; may be supplied more than once"),
+                    "keyword": string_property("Filter by keyword text (dictionary- and synonym-aware)"),
+                    "limit": { "type": "integer", "description": "Maximum documents (or sections with detail) to return" },
                     "target": string_property("Optional path or path#heading target"),
                     "detail": { "type": "boolean" },
                     "paths_only": { "type": "boolean" }
@@ -603,7 +617,8 @@ fn tool_definitions() -> Vec<Value> {
                     "request_id": string_property("request_id printed by the route invocation"),
                     "outcome": { "type": "string", "enum": ["used", "background", "rejected", "needs-ref", "blocked"] },
                     "chunk": string_array_property("chunk_id, bare rank, or l1:N / l2:N / ref:N"),
-                    "chunk_ids_file": string_property("Path to a file with one chunk id per line")
+                    "chunk_ids_file": string_property("Path to a file with one chunk id per line"),
+                    "session": string_property("Close out an open session by applying an outcome to all unfed routes")
                 },
                 "required": ["request_id", "outcome"]
             }),
@@ -670,6 +685,8 @@ fn tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "op": { "type": "string", "enum": ["create", "update", "delete", "batch", "index", "vocab", "plan", "session"] },
+                    "event_log": string_property("Global: local JSONL event log path, or `off` to disable"),
+                    "no_index": { "type": "boolean", "description": "Global: skip index rebuild after write commands" },
                     "kind": string_property("create/update/delete only: memory|task|plan|ref"),
                     "action": string_property("batch: add|finish|update|append|list|remove; vocab: list|add|remove|stats|export|import; plan: check|rebind; session: begin|end|list"),
                     "domain": string_property("Target domain"),
