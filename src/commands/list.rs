@@ -17,7 +17,7 @@ use serde::Serialize;
 
 use crate::{
     cli::ListArgs,
-    config::{Config, require_domain, split_domain_path},
+    config::{Config, require_domain, resolve_domain, split_domain_path},
     dependency::resolve_target,
     events::{EventLog, emit_command_invocation},
     manifest::read_manifest,
@@ -63,13 +63,13 @@ pub(crate) fn list_command(
     let started = Instant::now();
     ensure_index(root, config)?;
     let vocab = Vocab::load(root)?;
-    let domain = require_domain(config, &args.domain)?;
+    let domain = resolve_domain(root, config, &args.domain)?;
     let domain_root = root.join(&domain.path);
     let index = open_index(root, config)?;
     let fields = Fields::from_schema(&index.schema())?;
 
     let (mode, entries) = if let Some(target) = args.target.as_deref() {
-        let (domain_name, relative, heading) = parse_list_target(config, &args.domain, target)?;
+        let (domain_name, relative, heading) = parse_list_target(config, &domain.name, target)?;
         let target_domain = require_domain(config, &domain_name)?;
         let target_root = root.join(&target_domain.path);
         let mut target_spec = relative.clone();
@@ -193,7 +193,7 @@ pub(crate) fn list_command(
     let count = entries.len();
     let output = ListOutput {
         mode: mode.to_owned(),
-        domain: args.domain.clone(),
+        domain: domain.name.clone(),
         count,
         entries,
     };
@@ -203,7 +203,7 @@ pub(crate) fn list_command(
         "list",
         started,
         &manifest,
-        Some(args.domain.clone()),
+        Some(domain.name.clone()),
         Some(output.count),
     )?;
     print_output(&output)

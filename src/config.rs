@@ -144,7 +144,31 @@ pub(crate) fn domain_for_path<'a>(
 pub(crate) fn require_domain<'a>(config: &'a Config, name: &str) -> Result<&'a DomainConfig> {
     enabled_domains(config)
         .find(|domain| domain.name == name)
-        .with_context(|| format!("unknown or disabled domain `{name}`"))
+        .with_context(|| {
+            let available = enabled_domains(config)
+                .map(|domain| domain.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("unknown or disabled domain `{name}`; available domains: {available}")
+        })
+}
+
+/// Resolve the domain for a command. A non-empty `name` is validated as an
+/// enabled domain; an empty `name` (the `--domain` default) is inferred from
+/// the process working directory by matching the configured domain paths.
+pub(crate) fn resolve_domain<'a>(
+    root: &Path,
+    config: &'a Config,
+    name: &str,
+) -> Result<&'a DomainConfig> {
+    if !name.is_empty() {
+        return require_domain(config, name);
+    }
+    let cwd = std::env::current_dir().context("read current working directory")?;
+    domain_for_path(root, config, &cwd).with_context(|| {
+        "no --domain given and the current directory is not inside an enabled domain; \
+         pass --domain <name> (see `memroute status`)"
+    })
 }
 
 pub(crate) fn split_domain_path(config: &Config, requested: &str) -> (Option<String>, String) {
@@ -191,5 +215,40 @@ mod tests {
         let nested = tmp.path().join("a/b");
         fs::create_dir_all(&nested).unwrap();
         assert_eq!(discover_root(&nested), None);
+    }
+
+    fn config_with_domain() -> (TempDir, PathBuf, Config) {
+        let tmp = TempDir::new().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        fs::create_dir_all(root.join("demo")).unwrap();
+        fs::write(
+            root.join(CONFIG_FILE),
+            "[[domain]]\nname = \"demo\"\npath = \"demo\"\nenabled = true\n",
+        )
+        .unwrap();
+        let config = load_config(&root).unwrap();
+        (tmp, root, config)
+    }
+
+    #[test]
+    fn resolve_domain_accepts_explicit_name() {
+        let (_tmp, root, config) = config_with_domain();
+        assert_eq!(resolve_domain(&root, &config, "demo").unwrap().name, "demo");
+    }
+
+    #[test]
+    fn resolve_domain_rejects_unknown_explicit_name() {
+        let (_tmp, root, config) = config_with_domain();
+        assert!(resolve_domain(&root, &config, "nope").is_err());
+    }
+
+    /// An empty `--domain` infers from the working directory; the test process
+    /// runs from the repository, which is outside the temporary workspace.
+    #[test]
+    fn resolve_domain_empty_without_matching_cwd_errors() {
+        let (_tmp, root, config) = config_with_domain();
+        let error = resolve_domain(&root, &config, "").unwrap_err().to_string();
+        assert!(error.contains("not inside an enabled domain"), "{error}");
+        assert!(error.contains("--domain"), "{error}");
     }
 }

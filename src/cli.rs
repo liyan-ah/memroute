@@ -111,7 +111,7 @@ pub(crate) struct CreateArgs {
 pub(crate) enum CreateCommand {
     /// Create `memory/<topic>.md` (kind `stable_fact` or `runbook`).
     Memory {
-        #[arg(long)]
+        #[arg(long, default_value = "")]
         domain: String,
         #[arg(long)]
         topic: String,
@@ -136,7 +136,7 @@ pub(crate) enum CreateCommand {
     },
     /// Create `tasks/<task>/task.md`, `scripts/<task>/`, and optionally `batch.md`.
     Task {
-        #[arg(long)]
+        #[arg(long, default_value = "")]
         domain: String,
         #[arg(long)]
         task: String,
@@ -161,7 +161,7 @@ pub(crate) enum CreateCommand {
     },
     /// Create `plans/<scenario>/plan.md`.
     Plan {
-        #[arg(long)]
+        #[arg(long, default_value = "")]
         domain: String,
         #[arg(long)]
         scenario: String,
@@ -178,7 +178,7 @@ pub(crate) enum CreateCommand {
     },
     /// Create `reference/<name>.md` and refresh the index.
     Ref {
-        #[arg(long)]
+        #[arg(long, default_value = "")]
         domain: String,
         #[arg(long = "ref", value_name = "REF_NAME")]
         name: String,
@@ -209,7 +209,7 @@ pub(crate) struct UpdateArgs {
 pub(crate) enum UpdateCommand {
     /// Update `memory/<topic>.md` sections or metadata header.
     Memory {
-        #[arg(long)]
+        #[arg(long, default_value = "")]
         domain: String,
         #[arg(long)]
         topic: String,
@@ -228,7 +228,7 @@ pub(crate) enum UpdateCommand {
     },
     /// Update `tasks/<task>/task.md` sections or dependency declarations.
     Task {
-        #[arg(long)]
+        #[arg(long, default_value = "")]
         domain: String,
         #[arg(long)]
         task: String,
@@ -252,7 +252,7 @@ pub(crate) enum UpdateCommand {
     },
     /// Update `plans/<scenario>/plan.md` sections or dependency declarations.
     Plan {
-        #[arg(long)]
+        #[arg(long, default_value = "")]
         domain: String,
         #[arg(long)]
         scenario: String,
@@ -273,7 +273,7 @@ pub(crate) enum UpdateCommand {
     },
     /// Update `reference/<name>.md` sections, metadata, or verification date.
     Ref {
-        #[arg(long)]
+        #[arg(long, default_value = "")]
         domain: String,
         #[arg(long = "ref", value_name = "REF_NAME")]
         name: String,
@@ -352,7 +352,7 @@ pub(crate) struct DeleteArgs {
 pub(crate) enum DeleteCommand {
     /// Delete `memory/<topic>.md` or any of its sections (fixed, custom, or nested).
     Memory {
-        #[arg(long)]
+        #[arg(long, default_value = "")]
         domain: String,
         #[arg(long)]
         topic: String,
@@ -368,7 +368,7 @@ pub(crate) enum DeleteCommand {
     },
     /// Delete `tasks/<task>/task.md`; `batch.md` and `scripts/` need explicit flags.
     Task {
-        #[arg(long)]
+        #[arg(long, default_value = "")]
         domain: String,
         #[arg(long)]
         task: String,
@@ -387,7 +387,7 @@ pub(crate) enum DeleteCommand {
     },
     /// Delete `plans/<scenario>/plan.md` and its plan-state snapshot.
     Plan {
-        #[arg(long)]
+        #[arg(long, default_value = "")]
         domain: String,
         #[arg(long)]
         scenario: String,
@@ -400,7 +400,7 @@ pub(crate) enum DeleteCommand {
     },
     /// Delete `reference/<name>.md`.
     Ref {
-        #[arg(long)]
+        #[arg(long, default_value = "")]
         domain: String,
         #[arg(long = "ref", value_name = "REF_NAME")]
         name: String,
@@ -437,7 +437,7 @@ pub(crate) enum BatchCommand {
 
 #[derive(Args, Debug)]
 pub(crate) struct BatchAddArgs {
-    #[arg(long)]
+    #[arg(long, default_value = "")]
     pub(crate) domain: String,
     #[arg(long)]
     pub(crate) task: String,
@@ -453,7 +453,7 @@ pub(crate) struct BatchAddArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct BatchFinishArgs {
-    #[arg(long)]
+    #[arg(long, default_value = "")]
     pub(crate) domain: String,
     #[arg(long)]
     pub(crate) task: String,
@@ -468,7 +468,7 @@ pub(crate) struct BatchFinishArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct BatchUpdateArgs {
-    #[arg(long)]
+    #[arg(long, default_value = "")]
     pub(crate) domain: String,
     #[arg(long)]
     pub(crate) task: String,
@@ -482,7 +482,7 @@ pub(crate) struct BatchUpdateArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct BatchAppendArgs {
-    #[arg(long)]
+    #[arg(long, default_value = "")]
     pub(crate) domain: String,
     #[arg(long)]
     pub(crate) task: String,
@@ -499,7 +499,7 @@ pub(crate) struct BatchAppendArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct BatchListArgs {
-    #[arg(long)]
+    #[arg(long, default_value = "")]
     pub(crate) domain: String,
     #[arg(long)]
     pub(crate) task: String,
@@ -507,7 +507,7 @@ pub(crate) struct BatchListArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct BatchRemoveArgs {
-    #[arg(long)]
+    #[arg(long, default_value = "")]
     pub(crate) domain: String,
     #[arg(long)]
     pub(crate) task: String,
@@ -587,7 +587,7 @@ pub(crate) struct ListArgs {
     pub(crate) target: Option<String>,
 
     /// Domain declared in memroute.toml.
-    #[arg(long)]
+    #[arg(long, default_value = "")]
     pub(crate) domain: String,
 
     /// Limit results to selected content kinds. May be supplied more than once.
@@ -633,7 +633,7 @@ pub(crate) struct StatusArgs {}
 
 #[derive(Args, Debug)]
 pub(crate) struct TaskContextArgs {
-    #[arg(long)]
+    #[arg(long, default_value = "")]
     pub(crate) domain: String,
     #[arg(long)]
     pub(crate) task: String,
@@ -641,7 +641,7 @@ pub(crate) struct TaskContextArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct FinishTaskArgs {
-    #[arg(long)]
+    #[arg(long, default_value = "")]
     pub(crate) domain: String,
     #[arg(long)]
     pub(crate) task: String,
@@ -649,7 +649,7 @@ pub(crate) struct FinishTaskArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct PromptArgs {
-    #[arg(long)]
+    #[arg(long, default_value = "")]
     pub(crate) domain: String,
     #[arg(long)]
     pub(crate) task: String,
@@ -676,7 +676,7 @@ pub(crate) enum SessionCommand {
 
 #[derive(Args, Debug)]
 pub(crate) struct SessionBeginArgs {
-    #[arg(long)]
+    #[arg(long, default_value = "")]
     pub(crate) domain: String,
     #[arg(long)]
     pub(crate) task: String,
@@ -701,7 +701,7 @@ pub(crate) struct GapsArgs {
 #[derive(Args, Debug)]
 pub(crate) struct ReviewArgs {
     /// Domain containing the task.
-    #[arg(long)]
+    #[arg(long, default_value = "")]
     pub(crate) domain: String,
 
     /// Task name, relative to tasks/.
@@ -804,13 +804,13 @@ pub(crate) enum PlanCommand {
     /// Validate a plan's declared dependencies against current knowledge.
     Check {
         scenario: String,
-        #[arg(long)]
+        #[arg(long, default_value = "")]
         domain: String,
     },
     /// Rebind a plan dependency to the current state or a new target.
     Rebind {
         scenario: String,
-        #[arg(long)]
+        #[arg(long, default_value = "")]
         domain: String,
         /// Dependency selector: exact declaration target, or 1-based index.
         #[arg(long)]

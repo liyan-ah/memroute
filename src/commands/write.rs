@@ -27,7 +27,7 @@ use crate::{
         index::maybe_rebuild_index,
         plan::{check_plan_dependencies, delete_plan_state},
     },
-    config::{Config, require_domain},
+    config::{Config, require_domain, resolve_domain},
     dependency::{parse_declaration_lines, resolve_target},
     events::{EventLog, emit_command_invocation},
     manifest::read_manifest,
@@ -205,6 +205,7 @@ pub(crate) fn create_command(
                 MemoryKindArg::StableFact => KnowledgeKind::MemoryStableFact,
                 MemoryKindArg::Runbook => KnowledgeKind::MemoryRunbook,
             };
+            let domain = resolve_domain(root, config, &domain)?.name.clone();
             let (domain_root, _) = domain_root(root, config, &domain)?;
             let path = memory_path(&domain_root, &topic);
             let relative = relative_display(&domain_root, &path)?;
@@ -246,6 +247,7 @@ pub(crate) fn create_command(
             if let Some(verified_at) = &verified_at {
                 validate_date("--verified-at", verified_at)?;
             }
+            let domain = resolve_domain(root, config, &domain)?.name.clone();
             let (domain_root, _) = domain_root(root, config, &domain)?;
             let path = task_path(&domain_root, &task);
             let relative = relative_display(&domain_root, &path)?;
@@ -297,6 +299,7 @@ pub(crate) fn create_command(
             if let Some(verified_at) = &verified_at {
                 validate_date("--verified-at", verified_at)?;
             }
+            let domain = resolve_domain(root, config, &domain)?.name.clone();
             let (domain_root, _) = domain_root(root, config, &domain)?;
             let path = plan_path(&domain_root, &scenario);
             let relative = relative_display(&domain_root, &path)?;
@@ -349,6 +352,7 @@ pub(crate) fn create_command(
             if let Some(verified_at) = &verified_at {
                 validate_date("--verified-at", verified_at)?;
             }
+            let domain = resolve_domain(root, config, &domain)?.name.clone();
             let (domain_root, _) = domain_root(root, config, &domain)?;
             let path = reference_path(&domain_root, &name);
             let relative = relative_display(&domain_root, &path)?;
@@ -766,6 +770,7 @@ pub(crate) fn update_command(
             canonical,
         } => {
             validate_name("--topic", &topic)?;
+            let domain = resolve_domain(root, config, &domain)?.name.clone();
             let (domain_root, _) = domain_root(root, config, &domain)?;
             let path = memory_path(&domain_root, &topic);
             let relative = relative_display(&domain_root, &path)?;
@@ -805,6 +810,7 @@ pub(crate) fn update_command(
             canonical,
         } => {
             validate_name("--task", &task)?;
+            let domain = resolve_domain(root, config, &domain)?.name.clone();
             let (domain_root, _) = domain_root(root, config, &domain)?;
             let path = task_path(&domain_root, &task);
             let relative = relative_display(&domain_root, &path)?;
@@ -872,6 +878,7 @@ pub(crate) fn update_command(
             canonical,
         } => {
             validate_name("--scenario", &scenario)?;
+            let domain = resolve_domain(root, config, &domain)?.name.clone();
             let (domain_root, _) = domain_root(root, config, &domain)?;
             let path = plan_path(&domain_root, &scenario);
             let relative = relative_display(&domain_root, &path)?;
@@ -928,6 +935,7 @@ pub(crate) fn update_command(
             canonical,
         } => {
             validate_name("--ref", &name)?;
+            let domain = resolve_domain(root, config, &domain)?.name.clone();
             let (domain_root, _) = domain_root(root, config, &domain)?;
             let path = reference_path(&domain_root, &name);
             let relative = relative_display(&domain_root, &path)?;
@@ -1276,6 +1284,7 @@ pub(crate) fn delete_command(
             force,
         } => {
             validate_name("--topic", &topic)?;
+            let domain = resolve_domain(root, config, &domain)?.name.clone();
             let (domain_root, _) = domain_root(root, config, &domain)?;
             let path = memory_path(&domain_root, &topic);
             let relative = relative_display(&domain_root, &path)?;
@@ -1351,6 +1360,7 @@ pub(crate) fn delete_command(
             with_scripts,
         } => {
             validate_name("--task", &task)?;
+            let domain = resolve_domain(root, config, &domain)?.name.clone();
             let (domain_root, _) = domain_root(root, config, &domain)?;
             let path = task_path(&domain_root, &task);
             let relative = relative_display(&domain_root, &path)?;
@@ -1432,6 +1442,7 @@ pub(crate) fn delete_command(
             force,
         } => {
             validate_name("--scenario", &scenario)?;
+            let domain = resolve_domain(root, config, &domain)?.name.clone();
             let (domain_root, _) = domain_root(root, config, &domain)?;
             let path = plan_path(&domain_root, &scenario);
             let relative = relative_display(&domain_root, &path)?;
@@ -1487,6 +1498,7 @@ pub(crate) fn delete_command(
             force,
         } => {
             validate_name("--ref", &name)?;
+            let domain = resolve_domain(root, config, &domain)?.name.clone();
             let (domain_root, _) = domain_root(root, config, &domain)?;
             let path = reference_path(&domain_root, &name);
             let relative = relative_display(&domain_root, &path)?;

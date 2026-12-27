@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     cli::{PlanArgs, PlanCommand},
-    config::{Config, INDEX_DIR, require_domain},
+    config::{Config, INDEX_DIR, require_domain, resolve_domain},
     dependency::{
         DependencyOutput, dependency_output, parse_declarations, parse_target, resolve_target,
     },
@@ -176,6 +176,7 @@ pub(crate) struct PlanRebindOutput {
 pub(crate) fn plan_command(root: &Path, config: &Config, args: PlanArgs) -> Result<()> {
     match args.command {
         PlanCommand::Check { scenario, domain } => {
+            let domain = resolve_domain(root, config, &domain)?.name.clone();
             let domain_config = require_domain(config, &domain)?;
             let domain_root = root.join(&domain_config.path);
             let plan_path = domain_root.join(PLANS_DIR).join(&scenario).join("plan.md");
@@ -212,6 +213,7 @@ pub(crate) fn plan_command(root: &Path, config: &Config, args: PlanArgs) -> Resu
             to,
             reason,
         } => {
+            let domain = resolve_domain(root, config, &domain)?.name.clone();
             let domain_config = require_domain(config, &domain)?;
             let domain_root = root.join(&domain_config.path);
             let plan_path = domain_root.join(PLANS_DIR).join(&scenario).join("plan.md");

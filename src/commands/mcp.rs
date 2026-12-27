@@ -12,7 +12,7 @@ use std::{
 };
 
 use anyhow::Result;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::cli::McpArgs;
 use crate::util::VERSION;
@@ -128,17 +128,52 @@ fn handle_tool_call(
     let structured: Value =
         serde_json::from_str(stdout.trim()).unwrap_or_else(|_| json!({ "output": stdout.trim() }));
     Ok(json!({
-        "content": [{ "type": "text", "text": content_summary(name, &structured) }],
+        "content": [{
+            "type": "text",
+            "text": content_text(name, &structured, content_mode())
+        }],
         "structuredContent": structured
     }))
 }
 
-/// Compact one-line summary for the tool `content` text; the full payload
-/// stays in `structuredContent`. Repeating a tool call then costs a summary
-/// instead of the whole pretty-printed JSON, while programmatic callers keep
-/// the complete structure.
+/// How much of the payload is mirrored into the human-readable `content`
+/// text. `Full` (the default) renders the payload so agents whose client only
+/// surfaces `content` can still read results; `Summary` keeps the historical
+/// one-line form for token-sensitive callers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContentMode {
+    Full,
+    Summary,
+}
+
+fn content_mode() -> ContentMode {
+    match std::env::var("MEMROUTE_MCP_CONTENT").as_deref() {
+        Ok("summary") => ContentMode::Summary,
+        _ => ContentMode::Full,
+    }
+}
+
+fn content_text(name: &str, structured: &Value, mode: ContentMode) -> String {
+    let summary = content_summary(name, structured);
+    if mode == ContentMode::Summary {
+        return summary;
+    }
+    let body = truncate_chars(&render_readable(structured), MAX_CONTENT_CHARS);
+    if body.trim().is_empty() {
+        summary
+    } else {
+        format!("{summary}\n\n{body}")
+    }
+}
+
+/// Compact one-line summary for the tool `content` text; in `Full` mode the
+/// readable payload is appended below it, while programmatic callers keep the
+/// complete structure in `structuredContent`.
 fn content_summary(name: &str, structured: &Value) -> String {
     let mut parts = Vec::new();
+    if let Some(request_id) = structured.get("request_id").and_then(Value::as_str) {
+        parts.push(format!("request_id={request_id}"));
+    }
     for key in [
         "l1_context",
         "l2_context",
@@ -169,6 +204,114 @@ fn content_summary(name: &str, structured: &Value) -> String {
         return format!("memroute {name} completed; full payload in structuredContent");
     }
     format!("memroute {name}: {}", parts.join(", "))
+}
+
+const MAX_CONTENT_CHARS: usize = 60_000;
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    let total = text.chars().count();
+    if total <= max {
+        return text.to_owned();
+    }
+    let head: String = text.chars().take(max).collect();
+    format!(
+        "{head}\n[content truncated: {total} chars total, {} omitted]",
+        total - max
+    )
+}
+
+/// Render a payload as readable plain text. Commands that already produce a
+/// text blob (`output`, `prompt`) are passed through verbatim; everything else
+/// becomes an indented key/value outline.
+fn render_readable(value: &Value) -> String {
+    for key in ["output", "prompt"] {
+        if let Some(text) = value.get(key).and_then(Value::as_str) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_owned();
+            }
+        }
+    }
+    let mut out = String::new();
+    render_value(value, 0, &mut out);
+    out
+}
+
+fn render_value(value: &Value, depth: usize, out: &mut String) {
+    match value {
+        Value::Object(map) => render_object(map, depth, out),
+        Value::Array(items) => render_array(items, depth, out),
+        scalar => {
+            let text = scalar_text(scalar).unwrap_or_default();
+            push_line(out, depth, &text);
+        }
+    }
+}
+
+fn render_object(map: &Map<String, Value>, depth: usize, out: &mut String) {
+    for (key, value) in map {
+        if let Some(text) = scalar_text(value) {
+            if text.contains('\n') {
+                push_line(out, depth, &format!("{key}:"));
+                for line in text.lines() {
+                    push_line(out, depth + 1, line);
+                }
+            } else {
+                push_line(out, depth, &format!("{key}: {text}"));
+            }
+            continue;
+        }
+        match value {
+            Value::Array(items) if !items.is_empty() => {
+                push_line(out, depth, &format!("{key}:"));
+                render_array(items, depth + 1, out);
+            }
+            Value::Object(inner) if !inner.is_empty() => {
+                push_line(out, depth, &format!("{key}:"));
+                render_object(inner, depth + 1, out);
+            }
+            other => push_line(out, depth, &format!("{key}: {}", empty_marker(other))),
+        }
+    }
+}
+
+fn render_array(items: &[Value], depth: usize, out: &mut String) {
+    for item in items {
+        if let Some(text) = scalar_text(item) {
+            push_line(out, depth, &format!("- {text}"));
+            continue;
+        }
+        let mut block = String::new();
+        render_value(item, 0, &mut block);
+        for (index, line) in block.lines().enumerate() {
+            let bullet = if index == 0 { "- " } else { "  " };
+            push_line(out, depth, &format!("{bullet}{line}"));
+        }
+    }
+}
+
+fn push_line(out: &mut String, depth: usize, text: &str) {
+    out.push_str(&"  ".repeat(depth));
+    out.push_str(text);
+    out.push('\n');
+}
+
+fn scalar_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => Some("null".to_owned()),
+        Value::Bool(value) => Some(value.to_string()),
+        Value::Number(value) => Some(value.to_string()),
+        Value::String(value) => Some(value.clone()),
+        Value::Array(_) | Value::Object(_) => None,
+    }
+}
+
+const fn empty_marker(value: &Value) -> &'static str {
+    match value {
+        Value::Array(_) => "[]",
+        Value::Object(_) => "{}",
+        _ => "",
+    }
 }
 
 /// Run one CLI invocation. When `stdin_body` is present it is fed to the
@@ -556,7 +699,7 @@ fn tool_definitions() -> Vec<Value> {
             &json!({
                 "type": "object",
                 "properties": {
-                    "domain": string_property("Domain to list"),
+                    "domain": string_property("Domain to list (required: the MCP server working directory is not a domain directory)"),
                     "kind": { "type": "string", "enum": ["route", "stable_fact", "runbook", "task_experience", "plan", "external_authority"] },
                     "kinds": string_array_property("Repeatable content-kind filter; may be supplied more than once"),
                     "keyword": string_property("Filter by keyword text (dictionary- and synonym-aware)"),
@@ -564,7 +707,8 @@ fn tool_definitions() -> Vec<Value> {
                     "target": string_property("Optional path or path#heading target"),
                     "detail": { "type": "boolean" },
                     "paths_only": { "type": "boolean" }
-                }
+                },
+                "required": ["domain"]
             }),
         ),
         tool(
@@ -578,7 +722,7 @@ fn tool_definitions() -> Vec<Value> {
             &json!({
                 "type": "object",
                 "properties": {
-                    "domain": string_property("Domain name"),
+                    "domain": string_property("Domain name (required: the MCP server working directory is not a domain directory)"),
                     "task": string_property("Task name")
                 },
                 "required": ["domain", "task"]
@@ -590,7 +734,7 @@ fn tool_definitions() -> Vec<Value> {
             &json!({
                 "type": "object",
                 "properties": {
-                    "domain": string_property("Domain name"),
+                    "domain": string_property("Domain name (required: the MCP server working directory is not a domain directory)"),
                     "task": string_property("Task name")
                 },
                 "required": ["domain", "task"]
@@ -602,7 +746,7 @@ fn tool_definitions() -> Vec<Value> {
             &json!({
                 "type": "object",
                 "properties": {
-                    "domain": string_property("Domain name"),
+                    "domain": string_property("Domain name (required: the MCP server working directory is not a domain directory)"),
                     "task": string_property("Task name")
                 },
                 "required": ["domain", "task"]
@@ -651,7 +795,7 @@ fn tool_definitions() -> Vec<Value> {
             &json!({
                 "type": "object",
                 "properties": {
-                    "domain": string_property("Domain name"),
+                    "domain": string_property("Domain name (required: the MCP server working directory is not a domain directory)"),
                     "task": string_property("Task name")
                 },
                 "required": ["domain", "task"]
@@ -689,7 +833,7 @@ fn tool_definitions() -> Vec<Value> {
                     "no_index": { "type": "boolean", "description": "Global: skip index rebuild after write commands" },
                     "kind": string_property("create/update/delete only: memory|task|plan|ref"),
                     "action": string_property("batch: add|finish|update|append|list|remove; vocab: list|add|remove|stats|export|import; plan: check|rebind; session: begin|end|list"),
-                    "domain": string_property("Target domain"),
+                    "domain": string_property("Target domain; defaults to the domain containing the working directory"),
                     "topic": string_property("memory topic"),
                     "task": string_property("Task name"),
                     "scenario": string_property("Plan scenario"),
@@ -745,4 +889,77 @@ fn tool_definitions() -> Vec<Value> {
             }),
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_summary_reports_request_id_and_counts() {
+        let payload = json!({
+            "request_id": "route_abc",
+            "l1_context": [1, 2],
+            "l2_context": [],
+            "refs": [],
+            "dependencies": [1],
+            "batches": [],
+            "notes": []
+        });
+        let summary = content_summary("route", &payload);
+        assert!(summary.contains("request_id=route_abc"));
+        assert!(summary.contains("l1_context=2"));
+        assert!(summary.contains("dependencies=1"));
+    }
+
+    #[test]
+    fn render_readable_prefers_output_blob() {
+        let payload = json!({ "output": "a\nb\n", "count": 2 });
+        assert_eq!(render_readable(&payload), "a\nb");
+    }
+
+    #[test]
+    fn render_readable_outlines_nested_objects_and_arrays() {
+        let payload = json!({
+            "domain": "demo",
+            "entries": [
+                { "path": "memory/a.md", "kind": "runbook" },
+                { "path": "memory/b.md", "kind": "stable_fact" }
+            ],
+            "empty": [],
+            "nested": { "enabled": true, "count": 3 }
+        });
+        let text = render_readable(&payload);
+        assert!(text.contains("domain: demo"));
+        assert!(text.contains("entries:"));
+        assert!(text.contains("- kind: runbook"));
+        assert!(text.contains("path: memory/a.md"));
+        assert!(text.contains("empty: []"));
+        assert!(text.contains("nested:"));
+        assert!(text.contains("enabled: true"));
+    }
+
+    #[test]
+    fn content_text_summary_mode_is_one_line() {
+        let payload = json!({ "output": "hello" });
+        let text = content_text("status", &payload, ContentMode::Summary);
+        assert_eq!(text, "memroute status: output=hello");
+    }
+
+    #[test]
+    fn content_text_full_mode_appends_body() {
+        let payload = json!({ "domain": "demo", "entries": [{ "path": "a" }] });
+        let text = content_text("list", &payload, ContentMode::Full);
+        assert!(text.contains("memroute list"));
+        assert!(text.contains("domain: demo"));
+        assert!(text.contains("- path: a"));
+    }
+
+    #[test]
+    fn truncate_chars_marks_omitted_tail() {
+        assert_eq!(
+            truncate_chars("abcdef", 3),
+            "abc\n[content truncated: 6 chars total, 3 omitted]"
+        );
+    }
 }

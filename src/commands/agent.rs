@@ -22,7 +22,7 @@ use crate::{
         batch::{BatchEntry, BatchView, parse_batches},
         review::{PromotionCandidate, promotion_candidates},
     },
-    config::{Config, require_domain},
+    config::{Config, resolve_domain},
     events::{EventLog, LoggedEvent, emit_command_invocation, parse_event_log},
     manifest::read_manifest,
     section::{find_fixed_section, section_body_without_heading},
@@ -48,7 +48,7 @@ struct TaskRecord {
 }
 
 fn load_task(root: &Path, config: &Config, domain_name: &str, task: &str) -> Result<TaskRecord> {
-    let domain = require_domain(config, domain_name)?;
+    let domain = resolve_domain(root, config, domain_name)?;
     let domain_root = root.join(&domain.path);
     let task_file = task_path(&domain_root, task);
     let content = fs::read_to_string(&task_file)

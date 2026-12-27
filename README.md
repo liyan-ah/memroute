@@ -181,6 +181,8 @@ Each enabled domain must have a unique `name`, a directory under the workspace r
 
 All commands accept `--root <workspace-root>`. JSON output is intended for agent integrations and includes paths and line ranges that should be read from the original source.
 
+`--domain` may be omitted on commands that act on a single domain (`list`, `review`, `task-context`, `finish-task`, `prompt`, `session begin`, `plan check`/`plan rebind`, `create`/`update`/`delete`, `batch`): it defaults to the enabled domain whose configured `path` contains the current working directory. Run from the workspace root (outside every domain) and the command asks for an explicit `--domain`. MCP tools are the exception: the MCP server's working directory is not a domain directory, so single-domain tools (`list`, `task-context`, `finish-task`, `prompt`, `review`) require `domain` explicitly.
+
 | Command | Purpose |
 |---|---|
 | `index [--force]` | Build or refresh the local index. Source hashes and dictionary fingerprints skip an unchanged domain unless `--force` is supplied. |
@@ -314,7 +316,7 @@ The surface mirrors the whole CLI in 13 tools:
 | Feedback and governance | `feedback`, `audit`, `analyze`, `review`, `impact`, `gaps` |
 | Writes | `write` — one entry point whose `op` selects `create`, `update`, `delete`, `batch`, `index`, `vocab`, `plan`, `session`; all other properties apply per op |
 
-`write` keeps the CLI's governance: `update --replace` requires `expected_hash`, and `delete` requires an explicit `dry_run` (preview dependents) or `yes` (execute). Successful responses carry a one-line `content` summary plus the full payload in `structuredContent`, so repeated tool calls stay cheap while programmatic callers keep complete JSON.
+`write` keeps the CLI's governance: `update --replace` requires `expected_hash`, and `delete` requires an explicit `dry_run` (preview dependents) or `yes` (execute). Successful responses carry a one-line `content` summary followed by a readable rendering of the payload, so agents whose client only surfaces `content` can read results directly; programmatic callers keep complete JSON in `structuredContent`. Set `MEMROUTE_MCP_CONTENT=summary` to restore the compact one-line `content`.
 
 ### Registering with an agent framework
 

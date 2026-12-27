@@ -29,7 +29,7 @@ use crate::{
         index::maybe_rebuild_index,
         write::{emit_write_event, write_file},
     },
-    config::{Config, require_domain},
+    config::{Config, require_domain, resolve_domain},
     dependency::resolve_target,
     events::{EventLog, emit_command_invocation},
     manifest::read_manifest,
@@ -368,6 +368,7 @@ pub(crate) fn batch_command(
             step,
             started: started_at,
         }) => {
+            let domain = resolve_domain(root, config, &domain)?.name.clone();
             let (_ws_root, path, relative) = batch_file(root, config, &domain, &task)?;
             let mut batches = read_batch(&path, &task)?;
             let number = batches.iter().map(|batch| batch.number).max().unwrap_or(0) + 1;
@@ -426,6 +427,7 @@ pub(crate) fn batch_command(
             ended,
             result,
         }) => {
+            let domain = resolve_domain(root, config, &domain)?.name.clone();
             let (_ws_root, path, relative) = batch_file(root, config, &domain, &task)?;
             let mut batches = read_batch(&path, &task)?;
             let ended_at = ended.unwrap_or_else(now_stamp);
@@ -486,6 +488,7 @@ pub(crate) fn batch_command(
             {
                 bail!("--step/--result must be a single line");
             }
+            let domain = resolve_domain(root, config, &domain)?.name.clone();
             let (_ws_root, path, relative) = batch_file(root, config, &domain, &task)?;
             let mut batches = read_batch(&path, &task)?;
             let entry = find_batch_mut(&mut batches, batch)?;
@@ -540,6 +543,7 @@ pub(crate) fn batch_command(
             if note.contains('\n') {
                 bail!("--note must be a single line; use one append per record");
             }
+            let domain = resolve_domain(root, config, &domain)?.name.clone();
             let (domain_root, path, relative) = batch_file(root, config, &domain, &task)?;
             let mut batches = read_batch(&path, &task)?;
             let mut notes = Vec::new();
@@ -599,6 +603,7 @@ pub(crate) fn batch_command(
             )
         }
         BatchCommand::List(BatchListArgs { domain, task }) => {
+            let domain = resolve_domain(root, config, &domain)?.name.clone();
             let (_ws_root, path, relative) = batch_file(root, config, &domain, &task)?;
             let batches = read_batch(&path, &task)?;
             let views = batches
@@ -630,6 +635,7 @@ pub(crate) fn batch_command(
             batch,
             yes,
         }) => {
+            let domain = resolve_domain(root, config, &domain)?.name.clone();
             let (_ws_root, path, relative) = batch_file(root, config, &domain, &task)?;
             let mut batches = read_batch(&path, &task)?;
             if !yes {

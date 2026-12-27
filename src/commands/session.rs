@@ -94,7 +94,7 @@ fn begin_session(
     begin: &crate::cli::SessionBeginArgs,
     event_log: Option<&EventLog>,
 ) -> Result<()> {
-    let domain = crate::config::require_domain(config, &begin.domain)?;
+    let domain = crate::config::resolve_domain(root, config, &begin.domain)?;
     let id = format!(
         "session_{}",
         value_fingerprint(&format!(

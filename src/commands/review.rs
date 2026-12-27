@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::{
     cli::ReviewArgs,
-    config::{Config, require_domain},
+    config::{Config, require_domain, resolve_domain},
     events::{EventLog, emit_command_invocation},
     manifest::read_manifest,
     search::{Fields, SearchResult, ensure_index, open_index, search_index},
@@ -45,7 +45,7 @@ pub(crate) fn review_command(
 ) -> Result<()> {
     let started = Instant::now();
     ensure_index(root, config)?;
-    let domain = require_domain(config, &args.domain)?;
+    let domain = resolve_domain(root, config, &args.domain)?;
     let domain_root = root.join(&domain.path);
     let task_path = domain_root.join(TASKS_DIR).join(&args.task).join("task.md");
     let relative_task_path = relative_path(&domain_root, &task_path)?;

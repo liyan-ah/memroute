@@ -99,6 +99,8 @@ path = "example-domain"
 enabled = true
 ```
 
+命令中的 `--domain` 可省略：缺省按“当前工作目录所落在的 enabled domain”匹配（依据 `memroute.toml` 的 `path`）；在 workspace 根目录等任何 domain 之外的位置运行时会提示显式传 `--domain`。MCP 工具例外：MCP server 的工作目录不是 domain 目录，单 domain 工具（`list`、`task-context`、`finish-task`、`prompt`、`review`）必须显式传 `domain`。
+
 ## 使用本仓库的 MemRoute
 
 令 `<memroute-repository>` 为本仓库克隆路径，`<workspace-root>` 为目标 workspace 根目录。日常检索优先使用已安装且位于 `PATH` 的 CLI：
@@ -145,7 +147,7 @@ cargo install --path <memroute-repository> --force
 }
 ```
 
-MCP 工具面覆盖全部 CLI 能力：12 个读/反馈工具（`route`、`list`、`status`、`task-context`、`finish-task`、`prompt`、`feedback`、`audit`、`analyze`、`review`、`impact`、`gaps`）+ 1 个 `write` 工具（`op`: `create`|`update`|`delete`|`batch`|`index`|`vocab`|`plan`|`session`）。工具自动发现、参数受 schema 约束、失败返回结构化诊断；成功响应带摘要 `content` 与全量 `structuredContent`；工具面与 CLI 同源、不会漂移。写操作同样受治理（`update --replace` 需 `expected_hash`，`delete` 需显式 `dry_run` 或 `yes`）。本 skill 继续承担治理层（何时检索、如何判定 outcome、高风险核验、任务收口）。`feedback` 依赖本地事件日志，保持默认开启（`--event-log off` 会禁用 feedback）。
+MCP 工具面覆盖全部 CLI 能力：12 个读/反馈工具（`route`、`list`、`status`、`task-context`、`finish-task`、`prompt`、`feedback`、`audit`、`analyze`、`review`、`impact`、`gaps`）+ 1 个 `write` 工具（`op`: `create`|`update`|`delete`|`batch`|`index`|`vocab`|`plan`|`session`）。工具自动发现、参数受 schema 约束、失败返回结构化诊断；成功响应的 `content` 带摘要与可读正文（客户端只显示 `content` 时也能直接读取结果），`structuredContent` 保留全量 JSON 供程序化使用（`MEMROUTE_MCP_CONTENT=summary` 可恢复仅摘要）；工具面与 CLI 同源、不会漂移。写操作同样受治理（`update --replace` 需 `expected_hash`，`delete` 需显式 `dry_run` 或 `yes`）。本 skill 继续承担治理层（何时检索、如何判定 outcome、高风险核验、任务收口）。`feedback` 依赖本地事件日志，保持默认开启（`--event-log off` 会禁用 feedback）。
 
 知识写法建议：每个章节尽量自包含（一个段落能独立说明一个事实或步骤），避免跨章节的长指代；这样标题级 excerpt 与 `--excerpt none` 导航后回读原文都能获得完整语义。
 
