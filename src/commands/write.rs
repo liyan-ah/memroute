@@ -68,12 +68,37 @@ pub(crate) struct WriteOutput {
     path: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     sections: Vec<String>,
+    /// Body hash of each edited section, so a follow-up `--replace` can reuse it
+    /// without re-running `list`. This is the per-section hash, not the
+    /// whole-file `content_hash`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    section_hashes: Vec<SectionHash>,
+    /// Whole-file content hash after the write.
     #[serde(skip_serializing_if = "Option::is_none")]
     content_hash: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     index_status: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     notes: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct SectionHash {
+    pub(crate) section: String,
+    pub(crate) content_hash: String,
+}
+
+/// Body hash of every edited label that still resolves as a section title.
+fn edited_section_hashes(content: &str, labels: &[String]) -> Vec<SectionHash> {
+    labels
+        .iter()
+        .filter_map(|label| {
+            find_any_section(content, label).map(|located| SectionHash {
+                section: located.section.title.clone(),
+                content_hash: located.body_hash(content),
+            })
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -421,6 +446,7 @@ pub(crate) fn create_command(
         domain,
         path: relative,
         sections: Vec::new(),
+        section_hashes: Vec::new(),
         content_hash: Some(content_hash(&content)),
         index_status: Some(outcome.as_ref().map_or("skipped", |o| o.status).to_owned()),
         notes,
@@ -1002,12 +1028,20 @@ pub(crate) fn update_command(
         "Run `memroute impact <domain>/<path> --json` to see affected chunks, and `memroute audit --fingerprints --json` if the section is a dependency target."
             .to_owned(),
     );
+    if !outcome.sections.is_empty() {
+        notes.push(
+            "section_hashes carries the new body hash of each edited section; reuse it as --expected-hash for the next --replace (content_hash is the whole-file hash)."
+                .to_owned(),
+        );
+    }
+    let section_hashes = edited_section_hashes(&outcome.content, &outcome.sections);
     print_output(&WriteOutput {
         action: "updated".to_owned(),
         kind: kind_name,
         domain,
         path: relative,
         sections: outcome.sections,
+        section_hashes,
         content_hash: Some(content_hash(&outcome.content)),
         index_status: Some(
             index_outcome

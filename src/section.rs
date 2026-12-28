@@ -126,7 +126,10 @@ pub(crate) fn validate_section_name(
         return Ok(());
     }
     bail!(
-        "section `{section}` is not a fixed section of a {} file; allowed: {}",
+        "section `{section}` is not a fixed section of a {} file, so `--append` is rejected; \
+         fixed sections: {}. `--append` only accepts the kind's append-only template sections. \
+         For a custom or nested heading use `--replace` (read its current body hash with \
+         `memroute list --domain <ws> '<path>#<section>' --json`) or `--create-section`.",
         kind.as_str(),
         allowed_sections(kind).join(", ")
     );
@@ -205,13 +208,36 @@ pub(crate) fn replace_section_body(
         // Keep one blank line between the body and the next heading.
         format!("{heading}\n\n{trimmed}\n")
     };
-    let updated = replace_lines(
-        content,
-        located.section.line,
-        located.section.line_end,
-        &new_block,
-    );
+    // A body that opens deeper subsections replaces the whole subtree (the
+    // supplied subsections stand in for the existing ones). Plain body text
+    // stops at the next heading so sibling subsections stay untouched.
+    let end = if contains_deeper_heading(trimmed, located.section.level) {
+        subtree_end(content, &located.section)
+    } else {
+        located.section.line_end
+    };
+    let updated = replace_lines(content, located.section.line, end, &new_block);
     Ok(ensure_trailing_newline(updated))
+}
+
+/// ATX heading level (1..=6) of a line, or `None` for body text.
+fn heading_level(line: &str) -> Option<usize> {
+    let trimmed = line.trim_start();
+    let hashes = trimmed.chars().take_while(|character| *character == '#').count();
+    if hashes == 0 || hashes > 6 || trimmed.chars().nth(hashes) != Some(' ') {
+        return None;
+    }
+    Some(hashes)
+}
+
+/// Whether the replacement opens deeper subsections than `level`. Such a
+/// replacement rebuilds the whole target subtree: the supplied subsections are
+/// meant to replace the existing ones, not to be merged into a body that stops
+/// at the first nested heading.
+fn contains_deeper_heading(replacement: &str, level: usize) -> bool {
+    replacement
+        .lines()
+        .any(|line| heading_level(line).is_some_and(|hashes| hashes > level))
 }
 
 /// Reject a replacement whose first non-empty line is an ATX heading at or
@@ -225,16 +251,11 @@ fn reject_leading_heading(
     let Some(first) = replacement.lines().find(|line| !line.trim().is_empty()) else {
         return Ok(());
     };
-    let trimmed = first.trim_start();
-    let hashes = trimmed
-        .chars()
-        .take_while(|character| *character == '#')
-        .count();
-    if hashes == 0 || hashes > 6 || trimmed.chars().nth(hashes) != Some(' ') {
+    let Some(hashes) = heading_level(first) else {
         return Ok(());
-    }
+    };
     if hashes <= section_level {
-        let title = trimmed[hashes..].trim();
+        let title = first.trim_start()[hashes..].trim();
         bail!(
             "replacement body must not start with a level-{hashes} heading (`{title}`); \
              `--replace` keeps the `## {section_title}` heading and replaces only the body. \
@@ -653,6 +674,22 @@ mod tests {
         assert!(find_any_section(doc, "不存在").is_none());
         assert!(validate_section_name(KnowledgeKind::MemoryStableFact, "现象", true).is_ok());
         assert!(validate_section_name(KnowledgeKind::MemoryStableFact, "现象", false).is_err());
+    }
+
+    #[test]
+    fn replace_with_deeper_heading_rebuilds_subtree_only_when_needed() {
+        let doc = "# T\n\n## 现场\n\nwater\n\n### 子现象\n\ndetail\n\n## 其他\n\nkeep\n";
+        // Plain body text stops at the next heading: sibling subsections survive.
+        let plain = replace_section_body(doc, "现场", "fresh water", None).unwrap();
+        assert!(plain.contains("fresh water"));
+        assert!(plain.contains("### 子现象\n\ndetail"));
+        assert!(plain.contains("## 其他\n\nkeep"));
+        // A replacement opening a deeper heading rebuilds the subtree, so the
+        // old nested subsection is replaced instead of left behind.
+        let rebuilt = replace_section_body(doc, "现场", "### 新的子\n\nnew detail", None).unwrap();
+        assert!(rebuilt.contains("### 新的子\n\nnew detail"));
+        assert!(!rebuilt.contains("### 子现象"));
+        assert!(rebuilt.contains("## 其他\n\nkeep"));
     }
 
     #[test]

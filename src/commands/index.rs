@@ -88,9 +88,7 @@ pub(crate) fn rebuild_index(root: &Path, config: &Config, force: bool) -> Result
 
     let temp_index_path = root.join(".memroute/index.building");
     if temp_index_path.exists() {
-        fs::remove_dir_all(&temp_index_path).with_context(|| {
-            format!("remove stale temporary index {}", temp_index_path.display())
-        })?;
+        remove_stale_building(&temp_index_path)?;
     }
     fs::create_dir_all(&temp_index_path)
         .with_context(|| format!("create temporary index {}", temp_index_path.display()))?;
@@ -126,6 +124,35 @@ pub(crate) fn rebuild_index(root: &Path, config: &Config, force: bool) -> Result
     })
 }
 
+/// Remove a temporary index directory left behind by an interrupted rebuild.
+///
+/// Removal is attempted by renaming the directory aside first: a transient lock
+/// or a permission quirk on the tree cannot block new writes, and the renamed
+/// copy is then removed best-effort. Only when the rename itself fails do we
+/// fall back to a direct recursive delete, whose error is surfaced because the
+/// rebuild cannot proceed without a clean staging directory.
+fn remove_stale_building(path: &Path) -> Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let file_name = path
+        .file_name()
+        .map_or_else(|| "index.building".to_owned(), |name| name.to_string_lossy().into_owned());
+    let mut backup = path.with_file_name(format!("{file_name}.stale.{}", epoch_seconds()));
+    let mut attempt = 0;
+    while backup.exists() {
+        attempt += 1;
+        backup = path.with_file_name(format!("{file_name}.stale.{}.{}", epoch_seconds(), attempt));
+    }
+    if fs::rename(path, &backup).is_ok() {
+        let _ = fs::remove_dir_all(&backup);
+        return Ok(());
+    }
+    fs::remove_dir_all(path)
+        .with_context(|| format!("remove stale temporary index {}", path.display()))?;
+    Ok(())
+}
+
 /// Rebuild the index unless the global `--no-index` switch is set.
 ///
 /// Write commands use this so batch workflows can skip the per-write rebuild and
@@ -136,4 +163,33 @@ pub(crate) fn maybe_rebuild_index(root: &Path, config: &Config) -> Result<Option
         return Ok(None);
     }
     Ok(Some(rebuild_index(root, config, false)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn stale_building_is_removed_and_leaves_no_backup() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("index.building");
+        fs::create_dir_all(path.join("sub")).unwrap();
+        fs::write(path.join("sub").join("meta.json"), "{}").unwrap();
+        remove_stale_building(&path).unwrap();
+        assert!(!path.exists());
+        let leftovers = fs::read_dir(temp.path())
+            .unwrap()
+            .filter_map(std::result::Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains("stale"))
+            .count();
+        assert_eq!(leftovers, 0, "renamed backup should be removed");
+    }
+
+    #[test]
+    fn stale_building_helper_tolerates_missing_path() {
+        let temp = TempDir::new().unwrap();
+        // Absence is a no-op; rebuild_index only calls this when it exists.
+        remove_stale_building(&temp.path().join("missing")).unwrap();
+    }
 }

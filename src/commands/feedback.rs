@@ -188,6 +188,7 @@ pub(crate) fn validate_feedback_chunks(
                 );
             }
         }
+        let mut suggestions = Vec::new();
         for bad in &invalid_chunk_ids {
             if let Some((distance, label, chunk_id)) = nearest_candidate(bad, route_event)
                 && distance <= 3
@@ -196,6 +197,9 @@ pub(crate) fn validate_feedback_chunks(
                     message,
                     "  nearest candidate for `{bad}`: {label} {chunk_id} (edit distance {distance})"
                 );
+                if let Some(rank) = candidate_rank(route_event, label, &chunk_id) {
+                    suggestions.push(format!("--chunk {label}:{rank}"));
+                }
             }
         }
         let mut available = routed_chunk_ids
@@ -203,12 +207,19 @@ pub(crate) fn validate_feedback_chunks(
             .map(|chunk_id| (*chunk_id).to_owned())
             .collect::<Vec<_>>();
         available.sort();
+        let fix_hint = if suggestions.is_empty() {
+            "reference candidates by rank: --chunk l1:N, l2:N, ref:N, or a bare rank".to_owned()
+        } else {
+            format!(
+                "reference candidates by rank: --chunk l1:N, l2:N, ref:N, or a bare rank; \
+                 did you mean {}?",
+                suggestions.join(", ")
+            )
+        };
         return Err(
             crate::error::fail("feedback_chunk_unknown", message.trim_end().to_owned())
                 .with_available(available)
-                .with_fix_hint(
-                    "reference candidates by rank: --chunk l1:N, l2:N, ref:N, or a bare rank",
-                )
+                .with_fix_hint(fix_hint)
                 .into(),
         );
     }
@@ -320,6 +331,20 @@ pub(crate) fn edit_distance(left: &str, right: &str) -> usize {
         std::mem::swap(&mut previous, &mut current);
     }
     previous[right.len()]
+}
+
+/// Rank of a routed candidate so a near-miss id can be answered with a
+/// copy-pasteable `--chunk <label>:<rank>` hint.
+fn candidate_rank(route_event: &RouteInvocationEvent, label: &str, chunk_id: &str) -> Option<usize> {
+    let candidates = match label {
+        "l1" => &route_event.l1_context,
+        "l2" => &route_event.l2_context,
+        _ => &route_event.refs,
+    };
+    candidates
+        .iter()
+        .find(|candidate| candidate.chunk_id == chunk_id)
+        .map(|candidate| candidate.rank)
 }
 
 pub(crate) fn nearest_candidate(
@@ -540,6 +565,12 @@ mod tests {
         assert!(message.contains("ref rank=1 kind=external_authority chunk_three"));
         assert!(message.contains("nearest candidate"));
         assert!(message.contains("edit distance 1"));
+        // The hint must be actionable: a near-miss id yields a ready rank reference.
+        let structured = err
+            .downcast_ref::<crate::error::MemrouteError>()
+            .expect("structured error");
+        let hint = structured.fix_hint.as_deref().unwrap_or_default();
+        assert!(hint.contains("--chunk l2:1"), "fix_hint was: {hint}");
     }
 
     #[test]
