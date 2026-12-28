@@ -11,7 +11,7 @@ use policy_kernel::{
         KIND_EXTERNAL_AUTHORITY, KIND_PLAN, KIND_STABLE_FACT, KIND_TASK_EXPERIENCE, MEMORY_PREFIX,
         PLANS_PREFIX, REFERENCE_PREFIX, TASKS_PREFIX,
     },
-    heading::markdown_headings,
+    heading::{markdown_headings, markdown_sections},
 };
 use serde::Serialize;
 
@@ -22,6 +22,7 @@ use crate::{
     events::{EventLog, emit_command_invocation},
     manifest::read_manifest,
     search::{Fields, SearchResult, all_documents, ensure_index, open_index, search_scoped},
+    section::section_body,
     util::{content_hash, print_output},
     vocab::Vocab,
 };
@@ -78,7 +79,31 @@ pub(crate) fn list_command(
             target_spec.push_str(&heading);
         }
         let resolved = resolve_target(&target_root, &target_spec);
-        let mut entry = ListEntry {
+        if args.detail && heading.is_empty() && resolved.exists {
+            // File-level target + `--detail`: expand every level-2 section so
+            // each entry carries its line range and body content_hash (the
+            // same hash `--expected-hash` and audit fingerprints use). A
+            // heading-qualified target keeps the single-section behavior.
+            let content = resolved.body.unwrap_or_default();
+            let lines = content.lines().collect::<Vec<_>>();
+            let entries = markdown_sections(&lines)
+                .into_iter()
+                .filter(|section| section.level == 2)
+                .map(|section| ListEntry {
+                    path: relative.clone(),
+                    title: section.heading_path.clone(),
+                    kind: kind_of_path(&target_spec),
+                    status: None,
+                    line_start: Some(section.line as u64),
+                    line_end: Some(section.line_end as u64),
+                    content_hash: Some(content_hash(&section_body(&content, &section))),
+                    verified_at: None,
+                    canonical_ref: None,
+                })
+                .collect::<Vec<_>>();
+            ("sections", entries)
+        } else {
+            let mut entry = ListEntry {
             path: relative,
             title: resolved
                 .heading_path
@@ -96,6 +121,7 @@ pub(crate) fn list_command(
             entry.status = Some("BROKEN".to_owned());
         }
         ("target", vec![entry])
+        }
     } else {
         let kinds = args
             .kinds

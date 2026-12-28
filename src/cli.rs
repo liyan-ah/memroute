@@ -128,7 +128,9 @@ pub(crate) enum CreateCommand {
         /// Authority URL (repeatable); recorded as `权威来源`.
         #[arg(long = "source")]
         sources: Vec<String>,
-        /// Required provenance, e.g. `tasks/<task>/task.md#章节` of the confirmed review candidate.
+        /// Required provenance, e.g. `tasks/<task>/task.md#章节` of the confirmed
+        /// review candidate. Plain free text (e.g. a session-confirmed code
+        /// review) is accepted when no task record exists.
         #[arg(long)]
         review_source: String,
         #[arg(long)]

@@ -41,6 +41,17 @@ impl RpcError {
 
 pub(crate) fn mcp_command(_args: McpArgs, root: Option<&PathBuf>) -> Result<()> {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("memroute"));
+    // Resolve the workspace root once so tool responses can echo the event log
+    // location. Without an explicit `--root`, the CLI discovers it from the
+    // server process's working directory, which the caller cannot inspect.
+    let resolved_root = root.map_or_else(
+        || {
+            std::env::current_dir()
+                .ok()
+                .and_then(|dir| crate::config::discover_root(&dir))
+        },
+        |root| Some(root.clone()),
+    );
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -59,7 +70,7 @@ pub(crate) fn mcp_command(_args: McpArgs, root: Option<&PathBuf>) -> Result<()> 
             .to_owned();
         let params = request.get("params").cloned();
         let rpc_request = RpcRequest { id, method, params };
-        let Some(response) = handle_request(&rpc_request, &exe, root) else {
+        let Some(response) = handle_request(&rpc_request, &exe, resolved_root.as_ref()) else {
             continue;
         };
         let rendered = serde_json::to_string(&response)?;
@@ -125,8 +136,18 @@ fn handle_tool_call(
             "isError": true
         }));
     }
-    let structured: Value =
+    let mut structured: Value =
         serde_json::from_str(stdout.trim()).unwrap_or_else(|_| json!({ "output": stdout.trim() }));
+    // Echo where the invocation's events are recorded: without this the caller
+    // cannot locate the event log that `feedback` reads back from.
+    if let Some(event_log) = event_log_label(root, arguments)
+        && let Some(object) = structured.as_object_mut()
+    {
+        object.insert("event_log".to_owned(), Value::String(event_log.clone()));
+        if let Some(Value::Array(notes)) = object.get_mut("notes") {
+            notes.push(Value::String(format!("event log: {event_log}")));
+        }
+    }
     Ok(json!({
         "content": [{
             "type": "text",
@@ -400,6 +421,57 @@ fn require_action(arguments: &Value, tool: &str, allowed: &str) -> Result<String
         .ok_or_else(|| RpcError::new(-32602, format!("{tool} requires `action` ({allowed})")))
 }
 
+/// Event log location to echo in tool responses: an explicit `--event-log`
+/// (including `off`) wins; otherwise the workspace default under the resolved
+/// root.
+fn event_log_label(root: Option<&PathBuf>, arguments: &Value) -> Option<String> {
+    if let Some(value) = arguments.get("event_log").and_then(Value::as_str) {
+        return Some(value.to_owned());
+    }
+    root.map(|root| root.join(crate::config::EVENT_LOG_PATH).display().to_string())
+}
+
+/// Push the CLI locator flag for create/update/delete. The explicit
+/// `topic`/`task`/`scenario`/`name` argument wins; otherwise derive it from the
+/// generic `path` argument so both entry points work.
+fn push_locator(args: &mut Vec<String>, kind: &str, arguments: &Value) {
+    let (flag, key) = match kind {
+        "memory" => ("--topic", "topic"),
+        "task" => ("--task", "task"),
+        "plan" => ("--scenario", "scenario"),
+        "ref" => ("--ref", "name"),
+        _ => return,
+    };
+    if arguments.get(key).is_some() {
+        push_optional(args, flag, arguments.get(key));
+    } else if let Some((flag, value)) = arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .and_then(|path| derive_locator(kind, path))
+    {
+        args.push(flag.to_owned());
+        args.push(value);
+    }
+}
+
+/// Derive the locator (topic/task/scenario/ref name) from a knowledge file
+/// path such as `memory/<topic>.md` or `tasks/<task>/task.md`. Tolerates an
+/// optional `<domain>/` prefix and a `#section` suffix.
+fn derive_locator(kind: &str, path: &str) -> Option<(&'static str, String)> {
+    let path = path.split('#').next().unwrap_or(path).trim();
+    let path = path.strip_suffix(".md").unwrap_or(path);
+    let (folder, flag) = match kind {
+        "memory" => ("memory/", "--topic"),
+        "task" => ("tasks/", "--task"),
+        "plan" => ("plans/", "--scenario"),
+        "ref" => ("reference/", "--ref"),
+        _ => return None,
+    };
+    let rest = path.find(folder).map(|index| &path[index + folder.len()..])?;
+    let locator = rest.split('/').next().filter(|value| !value.is_empty())?;
+    Some((flag, locator.to_owned()))
+}
+
 // `write` maps one op enum onto the CLI's many write subcommands; one readable
 // match beats fragmenting the dispatch across helpers.
 #[allow(clippy::too_many_lines)]
@@ -514,10 +586,15 @@ fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<Stri
                         "write vocab",
                         "list|add|remove|stats|export|import",
                     )?;
-                    args.push(action);
+                    args.push(action.clone());
                     push_optional(&mut args, "--kind", arguments.get("vocab_kind"));
                     push_optional(&mut args, "--source", arguments.get("source"));
-                    push_optional(&mut args, "--domain", arguments.get("domain"));
+                    // `--domain` is only accepted by `vocab stats`; the other
+                    // subcommands reject it, so injecting it unconditionally
+                    // turns a valid call into a clap usage error.
+                    if action == "stats" {
+                        push_optional(&mut args, "--domain", arguments.get("domain"));
+                    }
                     push_flag(&mut args, "--oneway", arguments.get("oneway"));
                     push_positional_list(&mut args, arguments.get("terms"));
                     push_positional(&mut args, arguments.get("path"));
@@ -543,10 +620,12 @@ fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<Stri
                         })?;
                     args.push(kind.to_owned());
                     push_optional(&mut args, "--domain", arguments.get("domain"));
-                    push_optional(&mut args, "--topic", arguments.get("topic"));
-                    push_optional(&mut args, "--task", arguments.get("task"));
-                    push_optional(&mut args, "--scenario", arguments.get("scenario"));
-                    push_optional(&mut args, "--ref", arguments.get("name"));
+                    // The generic `path` argument is a second entry point:
+                    // when the kind's locator argument is absent, derive it
+                    // from the file path (memory/<topic>.md,
+                    // tasks/<task>/task.md, plans/<scenario>/plan.md,
+                    // reference/<name>.md).
+                    push_locator(&mut args, kind, arguments);
                     push_optional(&mut args, "--title", arguments.get("title"));
                     push_optional(&mut args, "--scope", arguments.get("scope"));
                     push_optional(&mut args, "--verified-at", arguments.get("verified_at"));
@@ -858,7 +937,7 @@ fn tool_definitions() -> Vec<Value> {
                     "sources": string_array_property("Header 权威来源 URLs"),
                     "canonical": string_property("Header canonical reference"),
                     "memory_kind": string_property("create memory only: stable_fact|runbook"),
-                    "review_source": string_property("create memory only: tasks/<task>/task.md#章节 of the confirmed review candidate"),
+                    "review_source": string_property("create memory only: tasks/<task>/task.md#章节 of the confirmed review candidate; plain text (e.g. session-confirmed code review) is accepted when no task record exists"),
                     "goal": string_property("create task/plan: initial 目标 body"),
                     "risk": string_property("create task only: low|normal|high"),
                     "owner": string_property("create ref only: owner/team"),
@@ -871,7 +950,7 @@ fn tool_definitions() -> Vec<Value> {
                     "source": string_property("vocab add: provenance note"),
                     "oneway": { "type": "boolean", "description": "vocab add: only the a -> b synonym direction" },
                     "terms": string_array_property("vocab add/remove: one entity term or `a b` for a synonym pair"),
-                    "path": string_property("vocab export/import: target file path"),
+                    "path": string_property("create/update/delete: knowledge file path (memory/<topic>.md, tasks/<task>/task.md, plans/<scenario>/plan.md, reference/<name>.md); derives the locator when topic/task/scenario/name is absent. vocab export/import: target file path"),
                     "batch": { "type": "integer", "description": "batch: batch number" },
                     "step": string_property("batch: step name or number"),
                     "started": string_property("batch add: start time (default now)"),
@@ -961,5 +1040,87 @@ mod tests {
             truncate_chars("abcdef", 3),
             "abc\n[content truncated: 6 chars total, 3 omitted]"
         );
+    }
+
+    #[test]
+    fn vocab_list_omits_domain_flag() {
+        let arguments = json!({"op": "vocab", "action": "list", "domain": "influxdb"});
+        let (args, _) = build_args("write", &arguments).unwrap();
+        assert!(args.contains(&"vocab".to_owned()));
+        assert!(args.contains(&"list".to_owned()));
+        assert!(!args.contains(&"--domain".to_owned()));
+    }
+
+    #[test]
+    fn vocab_stats_keeps_domain_flag() {
+        let arguments = json!({"op": "vocab", "action": "stats", "domain": "influxdb"});
+        let (args, _) = build_args("write", &arguments).unwrap();
+        assert!(args.contains(&"--domain".to_owned()));
+    }
+
+    #[test]
+    fn derive_locator_handles_all_kinds_and_path_shapes() {
+        assert_eq!(
+            derive_locator("memory", "memory/topic-x.md"),
+            Some(("--topic", "topic-x".to_owned()))
+        );
+        assert_eq!(
+            derive_locator("task", "tasks/my-task/task.md"),
+            Some(("--task", "my-task".to_owned()))
+        );
+        assert_eq!(
+            derive_locator("plan", "plans/scen/plan.md"),
+            Some(("--scenario", "scen".to_owned()))
+        );
+        assert_eq!(
+            derive_locator("ref", "reference/r1.md"),
+            Some(("--ref", "r1".to_owned()))
+        );
+        // 容忍 `<domain>/` 前缀与 `#section` 后缀
+        assert_eq!(
+            derive_locator("memory", "influxdb/memory/topic-x.md"),
+            Some(("--topic", "topic-x".to_owned()))
+        );
+        assert_eq!(
+            derive_locator("memory", "memory/topic-x.md#事实"),
+            Some(("--topic", "topic-x".to_owned()))
+        );
+        assert_eq!(derive_locator("memory", "memory/"), None);
+        assert_eq!(derive_locator("memory", "other/x.md"), None);
+    }
+
+    #[test]
+    fn update_locator_prefers_explicit_argument_over_path() {
+        let arguments = json!({
+            "op": "update", "kind": "memory", "topic": "explicit",
+            "path": "memory/from-path.md", "section": "事实"
+        });
+        let (args, _) = build_args("write", &arguments).unwrap();
+        let position = args.iter().position(|arg| arg == "--topic").unwrap();
+        assert_eq!(args[position + 1], "explicit");
+    }
+
+    #[test]
+    fn update_locator_falls_back_to_path() {
+        let arguments = json!({
+            "op": "update", "kind": "memory",
+            "path": "influxdb/memory/from-path.md", "section": "事实"
+        });
+        let (args, _) = build_args("write", &arguments).unwrap();
+        let position = args.iter().position(|arg| arg == "--topic").unwrap();
+        assert_eq!(args[position + 1], "from-path");
+    }
+
+    #[test]
+    fn event_log_label_prefers_explicit_value_then_root_default() {
+        let root = PathBuf::from("/ws");
+        let explicit = json!({"event_log": "off"});
+        assert_eq!(event_log_label(Some(&root), &explicit), Some("off".to_owned()));
+        let default = json!({});
+        assert_eq!(
+            event_log_label(Some(&root), &default),
+            Some("/ws/.memroute/events.jsonl".to_owned())
+        );
+        assert_eq!(event_log_label(None, &default), None);
     }
 }

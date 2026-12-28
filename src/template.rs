@@ -132,7 +132,14 @@ pub(crate) fn render_header(input: &HeaderInput, default_canonical: Option<&str>
         .as_deref()
         .filter(|value| !value.trim().is_empty())
     {
-        let _ = writeln!(out, "> 适用范围：{}", scope.trim());
+        // Tolerate callers that include the rendered key themselves; the
+        // header always renders `> 适用范围：<value>`.
+        let scope = scope.trim();
+        let scope = scope
+            .strip_prefix("适用范围：")
+            .or_else(|| scope.strip_prefix("适用范围:"))
+            .unwrap_or(scope);
+        let _ = writeln!(out, "> 适用范围：{scope}");
     }
     if let Some(verified_at) = input
         .verified_at
@@ -360,8 +367,18 @@ pub(crate) fn set_header_metadata(content: &str, updates: &[(String, String)]) -
         if value.trim().is_empty() {
             continue;
         }
+        // 与 render_header 对齐：容忍调用方自带 `适用范围：` 前缀。
+        let value = if key == "适用范围" {
+            value
+                .trim()
+                .strip_prefix("适用范围：")
+                .or_else(|| value.trim().strip_prefix("适用范围:"))
+                .unwrap_or_else(|| value.trim())
+        } else {
+            value.trim()
+        };
         let prefix = format!("> {key}：");
-        let rendered = format!("> {key}：{}", value.trim());
+        let rendered = format!("> {key}：{value}");
         if let Some(index) = lines[..header_end]
             .iter()
             .position(|line| line.trim_start().starts_with(&prefix))
@@ -386,4 +403,50 @@ pub(crate) fn set_header_metadata(content: &str, updates: &[(String, String)]) -
 /// Whether a section body already contains the exact line.
 pub(crate) fn body_contains_line(body: &str, line: &str) -> bool {
     body.lines().any(|existing| existing.trim() == line.trim())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header_with_scope(scope: &str) -> String {
+        let input = HeaderInput {
+            title: "T".to_owned(),
+            scope: Some(scope.to_owned()),
+            ..HeaderInput::default()
+        };
+        render_header(&input, None)
+    }
+
+    #[test]
+    fn render_header_strips_fullwidth_scope_prefix() {
+        let header = header_with_scope("适用范围：demo");
+        assert!(header.contains("> 适用范围：demo"));
+        assert!(!header.contains("适用范围：适用范围："));
+    }
+
+    #[test]
+    fn render_header_strips_halfwidth_scope_prefix() {
+        let header = header_with_scope("适用范围:demo");
+        assert!(header.contains("> 适用范围：demo"));
+        assert!(!header.contains("适用范围：适用范围"));
+    }
+
+    #[test]
+    fn render_header_keeps_bare_scope() {
+        let header = header_with_scope("  demo  ");
+        assert!(header.contains("> 适用范围：demo"));
+    }
+
+    #[test]
+    fn set_header_metadata_strips_scope_prefix_on_update() {
+        let content = "# T\n\n> 适用范围：old\n\n## 事实\n\n- x\n";
+        let updated = set_header_metadata(
+            content,
+            &[("适用范围".to_owned(), "适用范围：new".to_owned())],
+        );
+        assert!(updated.contains("> 适用范围：new"));
+        assert!(!updated.contains("适用范围：适用范围："));
+        assert!(!updated.contains("> 适用范围：old"));
+    }
 }
