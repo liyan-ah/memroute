@@ -135,9 +135,10 @@ fn remove_stale_building(path: &Path) -> Result<()> {
     if !path.exists() {
         return Ok(());
     }
-    let file_name = path
-        .file_name()
-        .map_or_else(|| "index.building".to_owned(), |name| name.to_string_lossy().into_owned());
+    let file_name = path.file_name().map_or_else(
+        || "index.building".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
     let mut backup = path.with_file_name(format!("{file_name}.stale.{}", epoch_seconds()));
     let mut attempt = 0;
     while backup.exists() {

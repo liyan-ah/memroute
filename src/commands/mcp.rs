@@ -15,6 +15,7 @@ use anyhow::Result;
 use serde_json::{Map, Value, json};
 
 use crate::cli::McpArgs;
+use crate::commands::mcp_write_contract;
 use crate::util::VERSION;
 
 #[derive(Debug)]
@@ -428,7 +429,11 @@ fn event_log_label(root: Option<&PathBuf>, arguments: &Value) -> Option<String> 
     if let Some(value) = arguments.get("event_log").and_then(Value::as_str) {
         return Some(value.to_owned());
     }
-    root.map(|root| root.join(crate::config::EVENT_LOG_PATH).display().to_string())
+    root.map(|root| {
+        root.join(crate::config::EVENT_LOG_PATH)
+            .display()
+            .to_string()
+    })
 }
 
 /// Push the CLI locator flag for create/update/delete. The explicit
@@ -467,7 +472,9 @@ fn derive_locator(kind: &str, path: &str) -> Option<(&'static str, String)> {
         "ref" => ("reference/", "--ref"),
         _ => return None,
     };
-    let rest = path.find(folder).map(|index| &path[index + folder.len()..])?;
+    let rest = path
+        .find(folder)
+        .map(|index| &path[index + folder.len()..])?;
     let locator = rest.split('/').next().filter(|value| !value.is_empty())?;
     Some((flag, locator.to_owned()))
 }
@@ -550,6 +557,11 @@ fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<Stri
         "analyze" => {
             args.push("analyze".to_owned());
             push_optional(&mut args, "--domain", arguments.get("domain"));
+            push_flag(
+                &mut args,
+                "--repair-event-log",
+                arguments.get("repair_event_log"),
+            );
         }
         "write" => {
             let op = arguments.get("op").and_then(Value::as_str).ok_or_else(|| {
@@ -571,6 +583,25 @@ fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<Stri
                 }
             }
             args.push(op.to_owned());
+            // Per-op property contract: a property that the selected op (or, for
+            // `batch`, the selected action) does not consume is either silently
+            // dropped today or forwarded blindly and rejected by clap with
+            // "unexpected argument". Reject it here, once, naming what is
+            // accepted, so the caller can fix the call in a single step.
+            let action_hint = arguments.get("action").and_then(Value::as_str);
+            let provided: Vec<String> = arguments
+                .as_object()
+                .map_or_else(Vec::new, |object| object.keys().cloned().collect());
+            let unexpected = mcp_write_contract::unexpected_properties(op, action_hint, &provided);
+            if !unexpected.is_empty() {
+                let allowed = mcp_write_contract::allowed_properties(op, action_hint);
+                return Err(RpcError::new(
+                    -32602,
+                    format!(
+                        "write {op} does not accept {unexpected:?}; accepted properties: {allowed:?} (global: event_log, no_index)"
+                    ),
+                ));
+            }
             match op {
                 "index" => push_flag(&mut args, "--force", arguments.get("force")),
                 "session" => {
@@ -626,11 +657,16 @@ fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<Stri
                     // tasks/<task>/task.md, plans/<scenario>/plan.md,
                     // reference/<name>.md).
                     push_locator(&mut args, kind, arguments);
-                    push_optional(&mut args, "--title", arguments.get("title"));
-                    push_optional(&mut args, "--scope", arguments.get("scope"));
-                    push_optional(&mut args, "--verified-at", arguments.get("verified_at"));
-                    push_repeated(&mut args, "--source", arguments.get("sources"));
-                    push_optional(&mut args, "--canonical", arguments.get("canonical"));
+                    // Header properties exist for create/update only; the delete
+                    // kinds do not accept them, so forwarding them turned a
+                    // valid delete into a clap usage error.
+                    if op != "delete" {
+                        push_optional(&mut args, "--title", arguments.get("title"));
+                        push_optional(&mut args, "--scope", arguments.get("scope"));
+                        push_optional(&mut args, "--verified-at", arguments.get("verified_at"));
+                        push_repeated(&mut args, "--source", arguments.get("sources"));
+                        push_optional(&mut args, "--canonical", arguments.get("canonical"));
+                    }
                     if op == "update" {
                         push_optional(&mut args, "--section", arguments.get("section"));
                         push_flag(&mut args, "--replace", arguments.get("replace"));
@@ -686,19 +722,44 @@ fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<Stri
                         "write batch",
                         "add|finish|update|append|list|remove",
                     )?;
+                    // Forward only the properties this action consumes: the batch
+                    // arg structs differ per action, so forwarding everything
+                    // made the CLI answer "unexpected argument" for harmless
+                    // cross-action properties.
+                    let allow = mcp_write_contract::allowed_properties("batch", Some(&action));
                     args.push(action);
                     push_optional(&mut args, "--domain", arguments.get("domain"));
                     push_optional(&mut args, "--task", arguments.get("task"));
-                    push_optional(&mut args, "--batch", arguments.get("batch"));
-                    push_optional(&mut args, "--title", arguments.get("title"));
-                    push_optional(&mut args, "--step", arguments.get("step"));
-                    push_optional(&mut args, "--started", arguments.get("started"));
-                    push_optional(&mut args, "--ended", arguments.get("ended"));
-                    push_optional(&mut args, "--result", arguments.get("result"));
-                    push_optional(&mut args, "--note", arguments.get("note"));
-                    push_optional(&mut args, "--request-id", arguments.get("request_id"));
-                    push_optional(&mut args, "--outcome", arguments.get("outcome"));
-                    push_flag(&mut args, "--yes", arguments.get("yes"));
+                    if allow.contains(&"batch") {
+                        push_optional(&mut args, "--batch", arguments.get("batch"));
+                    }
+                    if allow.contains(&"title") {
+                        push_optional(&mut args, "--title", arguments.get("title"));
+                    }
+                    if allow.contains(&"step") {
+                        push_optional(&mut args, "--step", arguments.get("step"));
+                    }
+                    if allow.contains(&"started") {
+                        push_optional(&mut args, "--started", arguments.get("started"));
+                    }
+                    if allow.contains(&"ended") {
+                        push_optional(&mut args, "--ended", arguments.get("ended"));
+                    }
+                    if allow.contains(&"result") {
+                        push_optional(&mut args, "--result", arguments.get("result"));
+                    }
+                    if allow.contains(&"note") {
+                        push_optional(&mut args, "--note", arguments.get("note"));
+                    }
+                    if allow.contains(&"request_id") {
+                        push_optional(&mut args, "--request-id", arguments.get("request_id"));
+                    }
+                    if allow.contains(&"outcome") {
+                        push_optional(&mut args, "--outcome", arguments.get("outcome"));
+                    }
+                    if allow.contains(&"yes") {
+                        push_flag(&mut args, "--yes", arguments.get("yes"));
+                    }
                 }
                 _ => {}
             }
@@ -862,11 +923,12 @@ fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             "analyze",
-            "Summarize command durations, route coverage, feedback outcomes, and effectiveness.",
+            "Summarize command durations, route coverage, feedback outcomes, and effectiveness. Pass repair_event_log=true first when the report says records were malformed: the malformed lines are excluded from every metric, and the repair moves them to a `.repaired` sidecar.",
             &json!({
                 "type": "object",
                 "properties": {
-                    "domain": string_property("Restrict to one domain")
+                    "domain": string_property("Restrict to one domain"),
+                    "repair_event_log": { "type": "boolean", "description": "Rewrite the event log first, keeping only well-formed JSON lines" }
                 }
             }),
         ),
@@ -905,7 +967,7 @@ fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             "write",
-            "Write operations behind one entry point. `op` selects create|update|delete|batch|index|vocab|plan|session; the other properties apply per op (see each description). Knowledge writes stay governed: update replace requires expected_hash; delete requires an explicit `dry_run` (preview dependents) or `yes` (execute).",
+            "Write operations behind one entry point. `op` selects create|update|delete|batch|index|vocab|plan|session; the other properties apply per op (see each description). Each op (and, for `batch`, each action) accepts only its own properties: a property outside that set is rejected with the accepted list, so fix the call in one step. Knowledge writes stay governed: update replace requires expected_hash (take it from list's `section_hash`, never the whole-file `file_hash`); delete requires an explicit `dry_run` (preview dependents) or `yes` (execute).",
             &json!({
                 "type": "object",
                 "properties": {
@@ -927,7 +989,7 @@ fn tool_definitions() -> Vec<Value> {
                     "replace": { "type": "boolean", "description": "update: replace the section body (requires expected_hash)" },
                     "append": { "type": "boolean", "description": "update: append to an append-only section" },
                     "create_section": { "type": "boolean", "description": "update: create the section when absent" },
-                    "expected_hash": string_property("update: content_hash of the current section body"),
+                    "expected_hash": string_property("update: section body hash of the section being replaced (take it from list's `section_hash`; it is NOT the whole-file `file_hash`)"),
                     "from_file": string_property("update: read the section body from this path"),
                     "body": string_property("update: section body text, sent via stdin (conflicts with from_file)"),
                     "add_dep": string_array_property("update: dependency declarations to add"),
@@ -1121,7 +1183,10 @@ mod tests {
     fn event_log_label_prefers_explicit_value_then_root_default() {
         let root = PathBuf::from("/ws");
         let explicit = json!({"event_log": "off"});
-        assert_eq!(event_log_label(Some(&root), &explicit), Some("off".to_owned()));
+        assert_eq!(
+            event_log_label(Some(&root), &explicit),
+            Some("off".to_owned())
+        );
         let default = json!({});
         assert_eq!(
             event_log_label(Some(&root), &default),

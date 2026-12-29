@@ -56,7 +56,7 @@ pub(crate) struct KnowledgeWriteEvent {
     domain: String,
     kind: String,
     path_hash: String,
-    content_hash: String,
+    file_hash: String,
     action: String,
 }
 
@@ -69,13 +69,13 @@ pub(crate) struct WriteOutput {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     sections: Vec<String>,
     /// Body hash of each edited section, so a follow-up `--replace` can reuse it
-    /// without re-running `list`. This is the per-section hash, not the
-    /// whole-file `content_hash`.
+    /// without re-running `list`. Each item carries `section_hash` - the same
+    /// value `--expected-hash` takes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     section_hashes: Vec<SectionHash>,
-    /// Whole-file content hash after the write.
+    /// Whole-file hash after the write (distinct from the per-section hashes).
     #[serde(skip_serializing_if = "Option::is_none")]
-    content_hash: Option<String>,
+    file_hash: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     index_status: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -85,7 +85,7 @@ pub(crate) struct WriteOutput {
 #[derive(Debug, Serialize)]
 pub(crate) struct SectionHash {
     pub(crate) section: String,
-    pub(crate) content_hash: String,
+    pub(crate) section_hash: String,
 }
 
 /// Body hash of every edited label that still resolves as a section title.
@@ -95,7 +95,7 @@ fn edited_section_hashes(content: &str, labels: &[String]) -> Vec<SectionHash> {
         .filter_map(|label| {
             find_any_section(content, label).map(|located| SectionHash {
                 section: located.section.title.clone(),
-                content_hash: located.body_hash(content),
+                section_hash: located.body_hash(content),
             })
         })
         .collect()
@@ -120,7 +120,7 @@ pub(crate) fn emit_write_event(
             domain: domain.to_owned(),
             kind: kind.to_owned(),
             path_hash: value_fingerprint(path),
-            content_hash: content_hash(content),
+            file_hash: content_hash(content),
             action: action.to_owned(),
         })?;
     }
@@ -447,7 +447,7 @@ pub(crate) fn create_command(
         path: relative,
         sections: Vec::new(),
         section_hashes: Vec::new(),
-        content_hash: Some(content_hash(&content)),
+        file_hash: Some(content_hash(&content)),
         index_status: Some(outcome.as_ref().map_or("skipped", |o| o.status).to_owned()),
         notes,
     })
@@ -1030,7 +1030,7 @@ pub(crate) fn update_command(
     );
     if !outcome.sections.is_empty() {
         notes.push(
-            "section_hashes carries the new body hash of each edited section; reuse it as --expected-hash for the next --replace (content_hash is the whole-file hash)."
+            "section_hashes carries the new body hash of each edited section (section_hash); reuse it as --expected-hash for the next --replace. file_hash is the whole-file hash and must not be used as --expected-hash."
                 .to_owned(),
         );
     }
@@ -1042,7 +1042,7 @@ pub(crate) fn update_command(
         path: relative,
         sections: outcome.sections,
         section_hashes,
-        content_hash: Some(content_hash(&outcome.content)),
+        file_hash: Some(content_hash(&outcome.content)),
         index_status: Some(
             index_outcome
                 .as_ref()

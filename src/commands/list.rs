@@ -46,8 +46,12 @@ pub(crate) struct ListEntry {
     line_start: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     line_end: Option<u64>,
+    /// Body hash of the section this entry points at - the value `--expected-hash` takes.
     #[serde(skip_serializing_if = "Option::is_none")]
-    content_hash: Option<String>,
+    section_hash: Option<String>,
+    /// Whole-file hash; only present for document-level entries.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_hash: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     verified_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -96,7 +100,8 @@ pub(crate) fn list_command(
                     status: None,
                     line_start: Some(section.line as u64),
                     line_end: Some(section.line_end as u64),
-                    content_hash: Some(content_hash(&section_body(&content, &section))),
+                    section_hash: Some(content_hash(&section_body(&content, &section))),
+                    file_hash: None,
                     verified_at: None,
                     canonical_ref: None,
                 })
@@ -104,23 +109,34 @@ pub(crate) fn list_command(
             ("sections", entries)
         } else {
             let mut entry = ListEntry {
-            path: relative,
-            title: resolved
-                .heading_path
-                .clone()
-                .unwrap_or_else(|| heading.clone()),
-            kind: kind_of_path(&target_spec),
-            status: None,
-            line_start: resolved.line_start,
-            line_end: resolved.line_end,
-            content_hash: resolved.body.as_ref().map(|body| content_hash(body)),
-            verified_at: None,
-            canonical_ref: None,
-        };
-        if !resolved.exists || (resolved.heading_requested && !resolved.heading_found) {
-            entry.status = Some("BROKEN".to_owned());
-        }
-        ("target", vec![entry])
+                path: relative,
+                title: resolved
+                    .heading_path
+                    .clone()
+                    .unwrap_or_else(|| heading.clone()),
+                kind: kind_of_path(&target_spec),
+                status: None,
+                line_start: resolved.line_start,
+                line_end: resolved.line_end,
+                // A file-level target hashes the whole file; a heading-qualified target
+                // hashes the resolved section body.
+                section_hash: if heading.is_empty() {
+                    None
+                } else {
+                    resolved.body.as_ref().map(|body| content_hash(body))
+                },
+                file_hash: if heading.is_empty() {
+                    resolved.body.as_ref().map(|body| content_hash(body))
+                } else {
+                    None
+                },
+                verified_at: None,
+                canonical_ref: None,
+            };
+            if !resolved.exists || (resolved.heading_requested && !resolved.heading_found) {
+                entry.status = Some("BROKEN".to_owned());
+            }
+            ("target", vec![entry])
         }
     } else {
         let kinds = args
@@ -163,7 +179,8 @@ pub(crate) fn list_command(
                         status: None,
                         line_start: Some(chunk.line_start),
                         line_end: Some(chunk.line_end),
-                        content_hash: Some(chunk.content_hash.clone()),
+                        section_hash: Some(chunk.content_hash.clone()),
+                        file_hash: None,
                         verified_at: chunk.verified_at.clone(),
                         canonical_ref: chunk.canonical_ref,
                     })
@@ -185,7 +202,7 @@ pub(crate) fn list_command(
                     .join(",");
                 let verified_at = group.iter().find_map(|chunk| chunk.verified_at.clone());
                 let canonical_ref = group.iter().find_map(|chunk| chunk.canonical_ref.clone());
-                let content_hash = fs::read_to_string(domain_root.join(&path))
+                let file_hash = fs::read_to_string(domain_root.join(&path))
                     .ok()
                     .map(|content| content_hash(&content));
                 entries.push(ListEntry {
@@ -195,7 +212,8 @@ pub(crate) fn list_command(
                     status: None,
                     line_start: None,
                     line_end: None,
-                    content_hash,
+                    section_hash: None,
+                    file_hash,
                     verified_at,
                     canonical_ref,
                 });

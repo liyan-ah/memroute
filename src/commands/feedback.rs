@@ -345,7 +345,11 @@ pub(crate) fn edit_distance(left: &str, right: &str) -> usize {
 
 /// Rank of a routed candidate so a near-miss id can be answered with a
 /// copy-pasteable `--chunk <label>:<rank>` hint.
-fn candidate_rank(route_event: &RouteInvocationEvent, label: &str, chunk_id: &str) -> Option<usize> {
+fn candidate_rank(
+    route_event: &RouteInvocationEvent,
+    label: &str,
+    chunk_id: &str,
+) -> Option<usize> {
     let candidates = match label {
         "l1" => &route_event.l1_context,
         "l2" => &route_event.l2_context,

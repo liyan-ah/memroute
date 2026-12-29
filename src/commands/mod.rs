@@ -8,6 +8,7 @@ pub(crate) mod impact;
 pub(crate) mod index;
 pub(crate) mod list;
 pub(crate) mod mcp;
+pub(crate) mod mcp_write_contract;
 pub(crate) mod plan;
 pub(crate) mod review;
 pub(crate) mod route;

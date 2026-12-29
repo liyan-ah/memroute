@@ -223,7 +223,10 @@ pub(crate) fn replace_section_body(
 /// ATX heading level (1..=6) of a line, or `None` for body text.
 fn heading_level(line: &str) -> Option<usize> {
     let trimmed = line.trim_start();
-    let hashes = trimmed.chars().take_while(|character| *character == '#').count();
+    let hashes = trimmed
+        .chars()
+        .take_while(|character| *character == '#')
+        .count();
     if hashes == 0 || hashes > 6 || trimmed.chars().nth(hashes) != Some(' ') {
         return None;
     }

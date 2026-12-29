@@ -43,6 +43,31 @@ MemRoute exists to give large language models the knowledge-management capabilit
 
 Agents should reach MemRoute through the MCP server registered in the agent framework (stdio, `memroute mcp`; see README "MCP server" for configuration). MCP is the preferred entry point; the 13 tools mirror the whole CLI (reads and feedback directly, writes via the `write` tool), so the agent rarely needs shell access for retrieval or knowledge writes. The MCP surface is a thin adapter over the CLI, so it inherits the CLI's governance rules and cannot drift from command behavior. The `agent-domain-init` skill is the governance layer: it defines when to route, when to verify Ref authorities, how to judge feedback outcomes, and how to close out tasks. The CLI remains the scriptable entry point, and the README the complete command reference. Keep the layers aligned in the same change set: CLI behavior, MCP tool surface, skill workflows, and README documentation.
 
+## Agent Playbook (MCP)
+
+Shortest path that keeps MCP calls valid and cheap. MCP is the intended entry point; the CLI stays the scriptable fallback.
+
+**Canonical order.** `route` with the task's own nouns (keep its `request_id`) -> targeted `list` only for what `route` could not resolve -> `write` per change -> `feedback` with that `request_id` and an outcome. Every route whose candidates were judged must be closed by `feedback`, including "the knowledge base did not cover it" (`needs-ref`); a route with zero candidates still needs a feedback record.
+
+**One op per call, only that op's properties.** `write` takes one flat property bag, but each op consumes only its own properties; a foreign property is rejected with the accepted list, so fix the call instead of retrying it. Contract: `src/commands/mcp_write_contract.rs`.
+
+| op | properties (beyond `domain`/`event_log`/`no_index`) |
+|---|---|
+| `create` | `kind` + locator (`topic`/`task`/`scenario`/`name`, or `path`) + header (`title`, `scope`, `verified_at`, `sources`, `canonical`) + kind-specific (`memory_kind`, `review_source`, `goal`, `risk`, `with_batch`, `owner`, `location`, `check_items`) |
+| `update` | `kind` + locator + `section` + one of `replace`/`append`/`create_section` + `body`/`from_file` + `expected_hash` + dependency edits (`add_dep`, `remove_dep`, `purpose`, `pin`) |
+| `delete` | `kind` + locator + `section` + exactly one of `dry_run`/`yes` (+ `force`, `with_batch`, `with_scripts`) |
+| `batch` | `action` + that action's own properties: `add`(`title`,`step`,`started`) / `finish`(`batch`,`ended`,`result`) / `update`(`batch`,`step`,`result`) / `append`(`batch`,`note`,`request_id`,`outcome`) / `list` / `remove`(`batch`,`yes`) |
+| `index` | `force` |
+| `vocab` | `action` + `vocab_kind`/`terms`/`source`/`oneway`/`path` |
+| `plan` | `action` + `scenario`/`dep`/`to`/`reason` |
+| `session` | `action` + `task`/`session` |
+
+**Hashes.** `section_hash` is the body hash of one section and the only value `update --replace` accepts as `expected_hash`; `file_hash` is the whole-file hash and must never be used for that.
+
+**Index cost.** A batch series rebuilds the index only on its terminal action; incremental actions report `index_status=deferred_until_batch_finish`. For consecutive independent writes pass `no_index: true` and finish with one `write op=index` (or the `index` CLI): a full rebuild costs seconds and dominates write wall time.
+
+**Broken event log.** `analyze` excludes malformed records from every metric. Call `analyze` with `repair_event_log: true` first: malformed lines move to a `.repaired` sidecar and the log is rewritten atomically. Log records are written as single synced lines, so a repaired log stays clean.
+
 ## Skill Maintenance
 
 The skill must remain self-contained and portable. Its day-to-day command examples must prefer an installed `memroute` binary on `PATH`; document the local event-log and `feedback` contract without embedding organization-specific paths, identifiers or event data:

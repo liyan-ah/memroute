@@ -332,7 +332,17 @@ fn finish_batch(
 ) -> Result<()> {
     let batch = batch_path(&root.join(&require_domain(config, domain)?.path), task);
     write_file(&batch, content)?;
-    let outcome = maybe_rebuild_index(root, config)?;
+    // Incremental batch actions (add/append) do not rebuild the index: a batch
+    // series (add -> append -> append -> finish) otherwise rebuilt the whole
+    // index on every call, which dominated the wall time of batch writes. The
+    // terminal actions (finish/update/remove) rebuild, and `index` can always
+    // force one.
+    let rebuild = matches!(action, "batch:finish" | "batch:update" | "batch:remove");
+    let outcome = if rebuild {
+        maybe_rebuild_index(root, config)?
+    } else {
+        None
+    };
     let manifest = read_manifest(&root.join(&config.manifest_path))?;
     emit_write_event(
         event_log, "batch", domain, "batch", relative, content, action,
@@ -346,7 +356,11 @@ fn finish_batch(
         Some(1),
     )?;
     print_output(&BatchOutput {
-        index_status: Some(outcome.as_ref().map_or("skipped", |o| o.status).to_owned()),
+        index_status: Some(if rebuild {
+            outcome.as_ref().map_or("skipped", |o| o.status).to_owned()
+        } else {
+            "deferred_until_batch_finish".to_owned()
+        }),
         notes,
         ..output
     })

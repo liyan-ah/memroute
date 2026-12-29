@@ -749,6 +749,11 @@ pub(crate) struct AnalyzeArgs {
     /// Limit metrics to one domain declared in memroute.toml.
     #[arg(long)]
     pub(crate) domain: Option<String>,
+    /// Rewrite the event log first, dropping malformed lines into a `.repaired`
+    /// sidecar. Malformed records make every metric below unreliable, because
+    /// they are excluded from the parsed event stream.
+    #[arg(long)]
+    pub(crate) repair_event_log: bool,
 }
 
 #[derive(Args, Debug)]

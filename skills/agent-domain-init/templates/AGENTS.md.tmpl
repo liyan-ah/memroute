@@ -56,7 +56,7 @@
 
 - 受管知识文件（`memory/`、`tasks/`、`plans/`、`reference/`）的内容、依赖与删除一律经 `memroute create/update/delete/batch` 写入，不得用编辑器或脚本直接改。
 - 实体词（Appkey、Topic、脚本名等专有名词）与查询同义词只通过 `memroute vocab add --kind entity|synonym <terms> --source <出处>` 维护；词典文件不得手工编辑，变更后 CLI 自动重建索引。
-- 写章节用 `--section`、`--replace/--append`、`--from-file/--stdin`；凡 `--replace` 已有章节必须带 `--expected-hash`（取 `list` 输出的 `content_hash`）。
+- 写章节用 `--section`、`--replace/--append`、`--from-file/--stdin`；凡 `--replace` 已有章节必须带 `--expected-hash`（取 `list` 输出的 `section_hash`，不是 `file_hash`）。
 - `delete` 默认 `--dry-run`，需 `--yes`；被 `@sha256` 指纹引用时需 `--force`；`delete task` 默认只删 `task.md`。
 - 依赖状态只通过 `route` 的 `dependencies`、`plan check`、`audit --fingerprints` 查看；`CHANGED`/`BROKEN` 用 `plan rebind` 或 `--remove-dep/--add-dep` 修复。
 - 知识提升只有 `review` 候选 + 人工确认后才可写入 `memory`；`create memory` 必须带 `--review-source`；任务进度只写 `batch.md`。

@@ -6,7 +6,10 @@ use serde::Serialize;
 use crate::{
     cli::{AnalyzeArgs, FeedbackOutcome},
     config::{Config, require_domain},
-    events::{EventLog, LoggedEvent, ParsedEventLog, RouteInvocationEvent, parse_event_log},
+    events::{
+        EventLog, LoggedEvent, ParsedEventLog, RouteInvocationEvent, parse_event_log,
+        repair_event_log,
+    },
     util::print_output,
 };
 
@@ -15,6 +18,9 @@ pub(crate) struct AnalysisOutput {
     data_quality: AnalysisDataQuality,
     metrics: AnalysisMetrics,
     conclusion: EffectivenessConclusion,
+    /// Repair actions taken before the analysis (empty when nothing was repaired).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    repairs: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -80,8 +86,17 @@ pub(crate) fn analyze_command(
     if let Some(domain) = args.domain.as_deref() {
         require_domain(config, domain)?;
     }
+    let mut repairs = Vec::new();
+    if args.repair_event_log {
+        let (kept, dropped) = repair_event_log(&event_log.path)?;
+        repairs.push(format!(
+            "event log repaired: kept {kept} records, moved {dropped} malformed lines to {}",
+            event_log.path.with_extension("repaired").display()
+        ));
+    }
     let parsed = parse_event_log(&event_log.path)?;
-    let output = analyze_events(parsed, args.domain.as_deref());
+    let mut output = analyze_events(parsed, args.domain.as_deref());
+    output.repairs = repairs;
     print_output(&output)
 }
 
@@ -171,6 +186,7 @@ pub(crate) fn analyze_events(
             concatenated_event_lines,
             malformed_line_count,
         },
+        repairs: Vec::new(),
         conclusion: effectiveness_conclusion(&metrics, domain_filter, malformed_line_count),
         metrics,
     }

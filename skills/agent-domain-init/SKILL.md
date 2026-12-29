@@ -358,7 +358,7 @@ memroute --root <workspace-root> route "<task-summary>" --domain <domain> --inte
 
 ## 知识写入命令（create / update / delete）
 
-`memory/`、`tasks/`、`plans/`、`reference/` 下文件的内容（章节正文、标题/元数据、依赖声明、`batch.md` 字段）的新增、修改、删除**一律通过 `memroute` 命令**完成：不得用编辑器、`sed`、`cat >`、脚本或 `apply_patch` 直接改这些知识文件，也不得绕开 CLI 自行拼装章节或依赖行。唯一例外是初始化步骤创建 `AGENTS.md`、`memroute.toml`、`.gitignore` 及目录（这些不是受管知识文件）；`AGENTS.md` 规则变化时可手工修改，但不得写入依赖知识文件的内容。CLI 当前不会拒绝绕过它的编辑，因此这是调用方必须遵守的治理约束：直接用编辑器改的文件会跳过章节/依赖校验、`--expected-hash` 乐观锁与自动 `index`/`plan check`，并让事件日志缺失对应记录。所有写命令默认在**同一 domain 根目录与同一事件日志**下运行，写后自动 `index` 并输出新 `content_hash`；事件日志只记命令、domain、类型、路径哈希、`content_hash` 与动作，不记正文。
+`memory/`、`tasks/`、`plans/`、`reference/` 下文件的内容（章节正文、标题/元数据、依赖声明、`batch.md` 字段）的新增、修改、删除**一律通过 `memroute` 命令**完成：不得用编辑器、`sed`、`cat >`、脚本或 `apply_patch` 直接改这些知识文件，也不得绕开 CLI 自行拼装章节或依赖行。唯一例外是初始化步骤创建 `AGENTS.md`、`memroute.toml`、`.gitignore` 及目录（这些不是受管知识文件）；`AGENTS.md` 规则变化时可手工修改，但不得写入依赖知识文件的内容。CLI 当前不会拒绝绕过它的编辑，因此这是调用方必须遵守的治理约束：直接用编辑器改的文件会跳过章节/依赖校验、`--expected-hash` 乐观锁与自动 `index`/`plan check`，并让事件日志缺失对应记录。所有写命令默认在**同一 domain 根目录与同一事件日志**下运行，写后自动 `index` 并输出新 `file_hash`（整文件）与 `section_hashes`（各章节 `section_hash`）；事件日志只记命令、domain、类型、路径哈希与动作，不记正文。
 
 | 知识项 | create | update | delete |
 |---|---|---|---|
@@ -370,7 +370,7 @@ memroute --root <workspace-root> route "<task-summary>" --domain <domain> --inte
 写入规则：
 
 - 路径固定：`memory/<topic>.md`、`tasks/<task-name>/task.md`、`tasks/<task-name>/batch.md`、`plans/<scenario>/plan.md`、`reference/<ref-name>.md`；`create` 时文件已存在即报错，目录不存在则创建。
-- `update --section` 只允许模板中约定的章节；未知章节需 `--create-section`，否则报错并列出可用章节。写前解析文件确认章节唯一、`--expected-hash` 一致；写后重解析确认只改动目标章节。`--expected-hash` 取章节正文（标题行起、去除尾部空行）的 `sha256`，与 `route`/`list` 输出的 `content_hash` 一致。凡 `--replace` 修改已有章节，都必须带 `--expected-hash`（CLI 目前把它当可选校验，这里作为治理要求强制执行，避免并发/误覆盖）。
+- `update --section` 只允许模板中约定的章节；未知章节需 `--create-section`，否则报错并列出可用章节。写前解析文件确认章节唯一、`--expected-hash` 一致；写后重解析确认只改动目标章节。`--expected-hash` 取章节正文（标题行起、去除尾部空行）的 `sha256`，与 `route`/`list` 输出的 `section_hash` 一致（不是整文件的 `file_hash`）。凡 `--replace` 修改已有章节，都必须带 `--expected-hash`（CLI 目前把它当可选校验，这里作为治理要求强制执行，避免并发/误覆盖）。
 - `## 依赖` 只作机器可读声明，不进索引；增删只经 `memroute update ... --add-dep/--remove-dep [--purpose ...] [--pin]`，不得手工编辑依赖行；依赖状态只通过 `memroute route` 的 `dependencies`、`memroute plan check` 与 `memroute audit --fingerprints` 查看。
 - `delete` 默认 `--dry-run`：列出引用方与将变为 `BROKEN` 的 `## 依赖` 声明；执行需 `--yes`；目标被 `@sha256` 指纹引用时需 `--force`。删除不级联修改引用方，由 `plan check`/`audit` 报 `BROKEN` 后人工用 `plan rebind` 或 `update ... --remove-dep/--add-dep` 更新依赖（不手改引用方文件）。
 - 追加类章节（`决策记录`、`已加载知识`、`Ref 复核记录`、`batch.md` 记录行）只允许追加，不得替换。
@@ -379,12 +379,12 @@ memroute --root <workspace-root> route "<task-summary>" --domain <domain> --inte
 
 ## 知识维护流程
 
-- 通过 `memroute create/update/delete/batch` 写入的知识文件会自动 `index` 并输出新 `content_hash`；不得手工改文件来绕过写入命令。若在异常情况下（如修复误操作、恢复备份）不得不手工改动知识文件，改完必须运行 `memroute index`、`memroute plan check`（plan）与 `memroute audit --fingerprints --json`，确认索引与依赖状态一致；source hash 会跳过未变化的输入。
+- 通过 `memroute create/update/delete/batch` 写入的知识文件会自动 `index` 并输出新 `file_hash` 与各章节 `section_hash`；不得手工改文件来绕过写入命令。若在异常情况下（如修复误操作、恢复备份）不得不手工改动知识文件，改完必须运行 `memroute index`、`memroute plan check`（plan）与 `memroute audit --fingerprints --json`，确认索引与依赖状态一致；source hash 会跳过未变化的输入。
 - `AGENTS.md` 只在规则变化时修改，不得随知识新增/删除、任务进度、命令变化而改动；修改前核对“AGENTS.md 自检”。
 - 修改长期知识后，执行 `memroute impact <domain>/<path> --json`，检查受影响的索引片段；删除 memory/plan/ref 章节或被引用的文件前，先 `memroute delete ... --dry-run` 查看引用方与 `BROKEN` 列表。
 - 依赖声明变化后（`## 依赖` 增删通过 `update --add-dep/--remove-dep`、目标章节改名通过 `update`/`delete`）运行 `memroute plan check --domain <ws> <scenario>`（plan）与 `memroute audit --fingerprints --json`（全部 domain 文档的 `## 依赖` 声明），确认 `VALID`/`CHANGED`/`BROKEN` 状态；`plan check` 退出码 2（`CHANGED`/`BROKEN`）时用 `plan rebind` 或 `update --add-dep/--remove-dep` 修复。
 - 定期或实质更新后执行 `memroute audit --json`，检查引用的断链和规模阈值。因 `AGENTS.md` 不再维护知识导航，`audit` 报出的 `un_routed_memory_files` 属预期提示（无导航行引用 `memory/` 文件），不作为缺陷处理；需要确认知识可检索时，用 `memroute list --domain <domain>` 查看全部知识或用 `route` 做召回验证。
-- 需要冻结某个知识点时，用 `memroute update task|plan ... --add-dep '<级别:目标#章节>' --pin [--purpose <用途>]` 在唯一的二级 `## 依赖` 章节的声明列表项上写入内联指纹（渲染为 ``- `L1:memory/x.md#标题@sha256:<hex>` — 用途``，`sha256:` 前缀可省；hex 取 `memroute list --domain <domain> '<domain>/<path>#<heading>' --json` 的 `content_hash`；已有依赖需改指纹时用 `--remove-dep` 再 `--add-dep --pin`，不要手改声明行）；`audit --fingerprints --json` 对全部 domain 文档的 `## 依赖` 声明校验该指纹，输出 `checked/valid/changed/broken`，任一 `CHANGED`/`BROKEN` 时退出码为 2。`plans/<scenario>/plan.md` 的 `## 依赖` 声明同样支持内联指纹：`plan check` 以声明内联指纹优先于 `.memroute/plan-state` 快照（一致为 `VALID`，内容变化为 `CHANGED`，目标不可解析为 `BROKEN`）；内联指纹与目标 body 不一致时须更新声明或用 `plan rebind` 刷新。写在 `## 依赖` 之外的依赖行不参与任何检查（`plan check`/`audit`/`route` 均不读取）。
+- 需要冻结某个知识点时，用 `memroute update task|plan ... --add-dep '<级别:目标#章节>' --pin [--purpose <用途>]` 在唯一的二级 `## 依赖` 章节的声明列表项上写入内联指纹（渲染为 ``- `L1:memory/x.md#标题@sha256:<hex>` — 用途``，`sha256:` 前缀可省；hex 取 `memroute list --domain <domain> '<domain>/<path>#<heading>' --json` 的 `section_hash`；已有依赖需改指纹时用 `--remove-dep` 再 `--add-dep --pin`，不要手改声明行）；`audit --fingerprints --json` 对全部 domain 文档的 `## 依赖` 声明校验该指纹，输出 `checked/valid/changed/broken`，任一 `CHANGED`/`BROKEN` 时退出码为 2。`plans/<scenario>/plan.md` 的 `## 依赖` 声明同样支持内联指纹：`plan check` 以声明内联指纹优先于 `.memroute/plan-state` 快照（一致为 `VALID`，内容变化为 `CHANGED`，目标不可解析为 `BROKEN`）；内联指纹与目标 body 不一致时须更新声明或用 `plan rebind` 刷新。写在 `## 依赖` 之外的依赖行不参与任何检查（`plan check`/`audit`/`route` 均不读取）。
 - 任务结束后执行 `memroute review --domain <domain> --task <task-name> --json`；该命令只提出候选（不修改文件），必须由人工确认可复用性、正确性和权威来源后，才用 `memroute create memory`/`update memory` 写入 `memory/`（并记录 `--source`）；不得直接写 `memory/` 文件。规则变更才更新 `AGENTS.md`。`review` 读取 `task.md`/`batch.md` 中带确认性措辞和来源的章节作为候选启发式。
 - 需要保护专有实体词（Appkey、Topic、脚本名）或在查询时扩展同义词时，用 `vocab add --kind entity|synonym ... --source <出处>` 维护 `.memroute/vocab/dictionaries.json`；词典只通过 `vocab` 命令修改，变更后 CLI 自动按需重建索引。
 - 需要收窄索引范围时，在 `memroute.toml` 的 domain 中声明 `index_patterns`，按“先允许后拒绝”匹配（`!pattern` 为拒绝，glob 可用）；省略时默认覆盖 `AGENTS.md`、`memory/`、`tasks/`、`plans/`、`reference/`。

@@ -22,6 +22,68 @@ use crate::{
 
 pub(crate) static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+/// Rewrite the event log, keeping only well-formed JSON lines.
+///
+/// Returns `(kept, dropped)`. Malformed lines are copied next to the log as
+/// `<name>.repaired` so nothing is silently lost, and the rewritten log is
+/// installed with an atomic rename.
+///
+/// The event log is a local append-only file that a killed process can leave
+/// half-written; `analyze` then reports malformed records and excludes them
+/// from every metric, which makes the longitudinal numbers unusable. Repairing
+/// is therefore a prerequisite for trusting `analyze` again.
+pub(crate) fn repair_event_log(path: &Path) -> Result<(usize, usize)> {
+    if !path.exists() {
+        return Ok((0, 0));
+    }
+    let raw =
+        fs::read_to_string(path).with_context(|| format!("read event log {}", path.display()))?;
+    let mut kept = String::new();
+    let mut dropped = String::new();
+    let (mut kept_count, mut dropped_count) = (0usize, 0usize);
+    for line in raw.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        // Same criterion as `parse_event_log`: a line is malformed when its JSON
+        // is broken, or when the value does not deserialize into a known event
+        // shape (JSON validity alone keeps those lines).
+        let mut broken = false;
+        for value in serde_json::Deserializer::from_str(line).into_iter::<serde_json::Value>() {
+            match value {
+                Err(_) => {
+                    broken = true;
+                    break;
+                }
+                Ok(value) => {
+                    if parse_logged_event(value).is_err() {
+                        broken = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if broken {
+            dropped.push_str(line);
+            dropped.push('\n');
+            dropped_count += 1;
+        } else {
+            kept.push_str(line);
+            kept.push('\n');
+            kept_count += 1;
+        }
+    }
+    if dropped_count > 0 {
+        let backup = path.with_extension("repaired");
+        fs::write(&backup, &dropped).with_context(|| format!("write {}", backup.display()))?;
+    }
+    let temporary = path.with_extension("tmp");
+    fs::write(&temporary, &kept).with_context(|| format!("write {}", temporary.display()))?;
+    fs::rename(&temporary, path)
+        .with_context(|| format!("replace event log {}", path.display()))?;
+    Ok((kept_count, dropped_count))
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct EventLog {
     pub(crate) path: PathBuf,
@@ -184,6 +246,13 @@ impl EventLog {
     pub(crate) fn append<T: Serialize>(&self, event: &T) -> Result<()> {
         let parent = self.path.parent().context("event log must have a parent")?;
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+        // One event is one write syscall: `writeln!` would issue the payload and
+        // the newline separately, so a process killed in between left a
+        // half-line (and the next append started on that line). The lock below
+        // keeps concurrent writers apart; the single write keeps each line
+        // whole.
+        let mut line = serde_json::to_vec(event)?;
+        line.push(b'\n');
         let mut file = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -192,8 +261,7 @@ impl EventLog {
         file.lock_exclusive()
             .with_context(|| format!("lock event log {}", self.path.display()))?;
         let result = (|| {
-            let event = serde_json::to_string(event)?;
-            writeln!(file, "{event}")
+            file.write_all(&line)
                 .with_context(|| format!("write event log {}", self.path.display()))?;
             file.sync_data()
                 .with_context(|| format!("sync event log {}", self.path.display()))
