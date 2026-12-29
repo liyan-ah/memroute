@@ -833,13 +833,15 @@ fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             "feedback",
-            "Record how routed candidates were used; requires the local event log.",
+            "Record how routed candidates were used; requires the local event log. When the route returned no candidates, record the outcome with no chunk to close the loop.",
             &json!({
                 "type": "object",
                 "properties": {
                     "request_id": string_property("request_id printed by the route invocation"),
                     "outcome": { "type": "string", "enum": ["used", "background", "rejected", "needs-ref", "blocked"] },
-                    "chunk": string_array_property("chunk_id, bare rank, or l1:N / l2:N / ref:N"),
+                    "chunk": string_array_property(
+                        "chunk_id, bare rank, or l1:N / l2:N / ref:N; omit it when the route returned no candidates"
+                    ),
                     "chunk_ids_file": string_property("Path to a file with one chunk id per line"),
                     "session": string_property("Close out an open session by applying an outcome to all unfed routes")
                 },
@@ -910,13 +912,17 @@ fn tool_definitions() -> Vec<Value> {
                     "op": { "type": "string", "enum": ["create", "update", "delete", "batch", "index", "vocab", "plan", "session"] },
                     "event_log": string_property("Global: local JSONL event log path, or `off` to disable"),
                     "no_index": { "type": "boolean", "description": "Global: skip index rebuild after write commands" },
-                    "kind": string_property("create/update/delete only: memory|task|plan|ref"),
+                    "kind": string_property(
+                        "create/update/delete only: memory|task|plan|ref; it selects the locator argument (topic for memory, task for task, scenario for plan, name for ref)"
+                    ),
                     "action": string_property("batch: add|finish|update|append|list|remove; vocab: list|add|remove|stats|export|import; plan: check|rebind; session: begin|end|list"),
                     "domain": string_property("Target domain; defaults to the domain containing the working directory"),
                     "topic": string_property("memory topic"),
                     "task": string_property("Task name"),
                     "scenario": string_property("Plan scenario"),
-                    "name": string_property("Reference name (passed as --ref)"),
+                    "name": string_property(
+                        "Reference name for kind=ref only (passed as --ref; other kinds ignore it and use their own locator argument)"
+                    ),
                     "section": string_property("Section title (update/delete)"),
                     "replace": { "type": "boolean", "description": "update: replace the section body (requires expected_hash)" },
                     "append": { "type": "boolean", "description": "update: append to an append-only section" },
@@ -1122,5 +1128,27 @@ mod tests {
             Some("/ws/.memroute/events.jsonl".to_owned())
         );
         assert_eq!(event_log_label(None, &default), None);
+    }
+
+    #[test]
+    fn write_locator_ignores_reference_name_for_non_ref_kinds() {
+        let arguments = json!({
+            "op": "create", "kind": "task", "task": "my-task",
+            "name": "my-ref", "domain": "demo"
+        });
+        let (args, _) = build_args("write", &arguments).unwrap();
+        let position = args.iter().position(|arg| arg == "--task").unwrap();
+        assert_eq!(args[position + 1], "my-task");
+        assert!(!args.contains(&"--ref".to_owned()));
+    }
+
+    #[test]
+    fn write_locator_uses_reference_name_for_ref_kind() {
+        let arguments = json!({
+            "op": "create", "kind": "ref", "name": "my-ref", "domain": "demo"
+        });
+        let (args, _) = build_args("write", &arguments).unwrap();
+        let position = args.iter().position(|arg| arg == "--ref").unwrap();
+        assert_eq!(args[position + 1], "my-ref");
     }
 }

@@ -134,6 +134,15 @@ pub(crate) fn validate_feedback_chunks(
     mut chunk_ids: Vec<String>,
 ) -> Result<Vec<String>> {
     if outcome.requires_chunks() && chunk_ids.is_empty() {
+        // A route that returned no candidates has nothing to attribute, so the
+        // caller can still close the loop with a request-level outcome and an
+        // empty chunk set. When candidates were returned, naming none of them
+        // is a mistake and stays an error.
+        let candidate_count =
+            route_event.l1_context.len() + route_event.l2_context.len() + route_event.refs.len();
+        if candidate_count == 0 {
+            return Ok(Vec::new());
+        }
         return Err(crate::error::fail(
             "feedback_chunks_required",
             format!(
@@ -142,7 +151,8 @@ pub(crate) fn validate_feedback_chunks(
             ),
         )
         .with_fix_hint(
-            "pass `--chunk <id>`, `--chunk l1:N` / `l2:N` / `ref:N`, or `--chunk-ids-file <path>`",
+            "pass `--chunk <id>`, `--chunk l1:N` / `l2:N` / `ref:N`, or `--chunk-ids-file <path>`; \
+             when the route returned no candidates, record the outcome without --chunk",
         )
         .into());
     }
@@ -547,6 +557,61 @@ mod tests {
                 "chunk_three".to_owned(),
                 "chunk_two".to_owned()
             ]
+        );
+    }
+
+    #[test]
+    fn feedback_validation_accepts_empty_chunk_set_when_route_returned_no_candidates() {
+        let route_event = RouteInvocationEvent {
+            schema_version: 1,
+            event_type: "route_invoked".to_owned(),
+            timestamp_epoch_millis: 1,
+            request_id: "route_empty".to_owned(),
+            task_id: None,
+            domain: "demo".to_owned(),
+            intent_fingerprint: None,
+            risk: "normal".to_owned(),
+            scopes: vec!["demo".to_owned()],
+            duration_millis: 1,
+            index_fingerprint: "sha256:index".to_owned(),
+            l1_context: vec![],
+            l2_context: vec![],
+            refs: Vec::new(),
+        };
+        let accepted =
+            validate_feedback_chunks(&route_event, FeedbackOutcome::Rejected, Vec::new()).unwrap();
+        assert_eq!(accepted, Vec::<String>::new());
+        // The request-level close works for every outcome that describes the
+        // route itself; there is simply nothing to attribute.
+        let accepted =
+            validate_feedback_chunks(&route_event, FeedbackOutcome::NeedsRef, Vec::new()).unwrap();
+        assert_eq!(accepted, Vec::<String>::new());
+    }
+
+    #[test]
+    fn feedback_validation_still_requires_a_chunk_when_candidates_were_returned() {
+        let route_event = RouteInvocationEvent {
+            schema_version: 1,
+            event_type: "route_invoked".to_owned(),
+            timestamp_epoch_millis: 1,
+            request_id: "route_with_candidates".to_owned(),
+            task_id: None,
+            domain: "demo".to_owned(),
+            intent_fingerprint: None,
+            risk: "normal".to_owned(),
+            scopes: vec!["demo".to_owned()],
+            duration_millis: 1,
+            index_fingerprint: "sha256:index".to_owned(),
+            l1_context: vec![],
+            l2_context: vec![EventCandidate {
+                chunk_id: "chunk_l2".to_owned(),
+                rank: 1,
+                kind: KIND_STABLE_FACT.to_owned(),
+            }],
+            refs: Vec::new(),
+        };
+        assert!(
+            validate_feedback_chunks(&route_event, FeedbackOutcome::Rejected, Vec::new()).is_err()
         );
     }
 
