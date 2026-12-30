@@ -9,6 +9,7 @@ mod config;
 mod dependency;
 mod error;
 mod events;
+mod knowledge_health;
 mod manifest;
 mod search;
 mod section;

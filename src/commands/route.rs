@@ -242,6 +242,20 @@ pub(crate) fn route_command(
         ));
     }
 
+    // Knowledge-health hints: purely additive notes derived from the feedback
+    // event log. They never reorder `l1_context`/`l2_context`, never change a
+    // score, and never add or drop a candidate (requirement R-05).
+    let health_tally = crate::knowledge_health::tally_from_log(event_log);
+    notes.extend(knowledge_health_notes(
+        &health_tally,
+        l1_context
+            .iter()
+            .chain(l2_context.iter())
+            .chain(refs.iter())
+            .collect::<Vec<_>>()
+            .as_slice(),
+    ));
+
     let request_id = event_log.map(|_| new_request_id());
     let output = RouteOutput {
         request_id: request_id.clone(),
@@ -386,6 +400,30 @@ pub(crate) fn route_scopes(config: &Config, args: &RouteArgs) -> Result<Vec<Stri
         }
     }
     Ok(scopes)
+}
+
+/// Build the additive knowledge-health notes for the routed candidates.
+///
+/// Pure: it reads the tally and the already-ranked candidates, never reorders
+/// them, and never touches a score (requirement R-05).
+pub(crate) fn knowledge_health_notes(
+    tally: &crate::knowledge_health::HealthTally,
+    candidates: &[&SearchResult],
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    for result in candidates {
+        if let Some(hint) = tally
+            .get(&result.chunk_id)
+            .and_then(crate::knowledge_health::route_hint)
+        {
+            notes.push(format!(
+                "Knowledge health hint for `{path}` ({heading}): {hint}",
+                path = result.path,
+                heading = result.heading_path,
+            ));
+        }
+    }
+    notes
 }
 
 pub(crate) fn route_notes(
@@ -835,5 +873,53 @@ mod tests {
     fn vocab_report_is_none_without_matches_or_explicit_entities() {
         let vocab = Vocab::default();
         assert!(vocab_report(&vocab, "completely unrelated query", &[]).is_none());
+    }
+
+    #[test]
+    fn knowledge_health_notes_are_additive_and_never_reorder_candidates() {
+        use crate::knowledge_health::{ChunkHealth, HealthTally};
+
+        let candidate = |chunk_id: &str, score: f32| SearchResult {
+            score,
+            chunk_id: chunk_id.to_owned(),
+            domain: "demo".to_owned(),
+            kind: KIND_STABLE_FACT.to_owned(),
+            path: format!("memory/{chunk_id}.md"),
+            heading_path: "Section".to_owned(),
+            line_start: 1,
+            line_end: 2,
+            title: "Section".to_owned(),
+            entities: vec![],
+            entity_terms: vec![],
+            environment: vec![],
+            lifecycle: vec![],
+            source_urls: vec![],
+            verified_at: None,
+            canonical_ref: None,
+            content_hash: String::new(),
+            excerpt: None,
+        };
+        let ranked = [
+            candidate("chunk_first", 9.0),
+            candidate("chunk_second", 4.0),
+        ];
+        let mut tally = HealthTally::new();
+        tally.insert(
+            "chunk_first".to_owned(),
+            ChunkHealth {
+                rejected: 4,
+                ..ChunkHealth::default()
+            },
+        );
+
+        let before: Vec<&str> = ranked.iter().map(|r| r.chunk_id.as_str()).collect();
+        let references: Vec<&SearchResult> = ranked.iter().collect();
+        let notes = knowledge_health_notes(&tally, &references);
+        let after: Vec<&str> = ranked.iter().map(|r| r.chunk_id.as_str()).collect();
+
+        assert_eq!(before, after, "hints must not reorder the candidate list");
+        assert_eq!(notes.len(), 1, "only the rejected chunk gets a hint");
+        assert!(notes[0].contains("memory/chunk_first.md"));
+        assert!(notes[0].contains("rejected 4"));
     }
 }

@@ -632,6 +632,7 @@ pub(crate) struct ListArgs {
     pub(crate) paths_only: bool,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Args, Debug)]
 pub(crate) struct AuditArgs {
     /// Focus on reference (Ref) integrity and freshness checks.
@@ -647,6 +648,12 @@ pub(crate) struct AuditArgs {
     /// targets are reported as UNVERIFIED, never failed.
     #[arg(long)]
     pub(crate) deep: bool,
+
+    /// Report knowledge health derived from the local feedback event log:
+    /// sections rejected more often than used, sections that are both stale
+    /// and rejected, and stale sections never used by any route. Read-only.
+    #[arg(long)]
+    pub(crate) feedback: bool,
 }
 
 #[derive(Args, Debug)]

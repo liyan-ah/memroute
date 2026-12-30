@@ -188,7 +188,7 @@ All commands accept `--root <workspace-root>`. JSON output is intended for agent
 | `index [--force]` | Build or refresh the local index. Source hashes and dictionary fingerprints skip an unchanged domain unless `--force` is supplied. |
 | `route <query>... [--domain <name>]...` | Generate a bounded evidence plan (l1_context, l2_context, refs, dependencies, batches); `--lookup` switches to point lookup. |
 | `list [--domain <name>] [--detail] [--paths-only]` | List documents, section-level knowledge points, or plain paths. |
-| `audit [--refs] [--fingerprints] [--deep]` | Find broken knowledge-navigation references, unrouted memory files, and document-size warnings; `--refs` adds Ref integrity and freshness checks; `--fingerprints` validates inline `@sha256:<hex>` content fingerprints on every `## 依赖` declaration (exit code 2 when any is `CHANGED` or `BROKEN`). |
+| `audit [--refs] [--fingerprints] [--deep] [--feedback]` | Find broken knowledge-navigation references, unrouted memory files, and document-size warnings; `--refs` adds Ref integrity and freshness checks; `--fingerprints` validates inline `@sha256:<hex>` content fingerprints on every `## 依赖` declaration (exit code 2 when any is `CHANGED` or `BROKEN`); `--feedback` adds a read-only knowledge-health report derived from the feedback event log (sections rejected more often than used, stale-and-rejected sections, and stale sections never used). |
 | `review --domain <name> --task <task-name>` | Suggest reusable conclusions from a task record; it never edits knowledge files. |
 | `impact <path>` | Show indexed chunks and likely navigation entries affected by a source path. |
 | `status` | Show build provenance (git sha, dirty flag, build time), workspace and domain layout, and index freshness. `--version` prints `version+sha`. |
@@ -293,6 +293,7 @@ Snapshots are stored in `.memroute/plan-state/<domain>/<scenario>.json`. A depen
 memroute --root "$WORKSPACE_ROOT" audit --json
 memroute --root "$WORKSPACE_ROOT" audit --refs --deep --json
 memroute --root "$WORKSPACE_ROOT" audit --fingerprints --json
+memroute --root "$WORKSPACE_ROOT" audit --feedback --json
 
 memroute --root "$WORKSPACE_ROOT" \
   review --domain platform --task investigate-timeout --json

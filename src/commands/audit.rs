@@ -38,6 +38,8 @@ pub(crate) struct AuditOutput {
     references: Option<RefAuditReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     fingerprints: Option<FingerprintAuditReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    knowledge_health: Option<crate::knowledge_health::KnowledgeHealthReport>,
 }
 
 /// Result of validating inline `@sha256:<hex>` fingerprints on `## 依赖`
@@ -336,6 +338,23 @@ pub(crate) fn audit_command(
     } else {
         None
     };
+    let knowledge_health = if args.feedback {
+        let sections = chunks
+            .iter()
+            .map(|chunk| crate::knowledge_health::IndexedSection {
+                chunk_id: chunk.chunk_id.clone(),
+                domain: chunk.domain.clone(),
+                path: chunk.path.clone(),
+                heading_path: chunk.heading_path.clone(),
+                verified_at: chunk.verified_at.clone(),
+                kind: chunk.kind.clone(),
+            })
+            .collect::<Vec<_>>();
+        let tally = crate::knowledge_health::tally_from_log(event_log);
+        Some(crate::knowledge_health::build_report(&sections, &tally))
+    } else {
+        None
+    };
     let fingerprint_failure = fingerprints
         .as_ref()
         .is_some_and(|report| !report.is_clean());
@@ -349,6 +368,7 @@ pub(crate) fn audit_command(
         warnings,
         references,
         fingerprints,
+        knowledge_health,
     };
     let manifest = read_manifest(&root.join(&config.manifest_path))?;
     emit_command_invocation(

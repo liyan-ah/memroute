@@ -592,6 +592,7 @@ fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<Stri
             push_flag(&mut args, "--refs", arguments.get("refs"));
             push_flag(&mut args, "--fingerprints", arguments.get("fingerprints"));
             push_flag(&mut args, "--deep", arguments.get("deep"));
+            push_flag(&mut args, "--feedback", arguments.get("feedback"));
         }
         "analyze" => {
             args.push("analyze".to_owned());
@@ -1087,7 +1088,8 @@ fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "refs": { "type": "boolean" },
                     "fingerprints": { "type": "boolean" },
-                    "deep": { "type": "boolean" }
+                    "deep": { "type": "boolean" },
+                    "feedback": { "type": "boolean" }
                 }
             }),
         ),
