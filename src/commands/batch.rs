@@ -367,6 +367,19 @@ fn finish_batch(
 }
 
 #[allow(clippy::too_many_lines)]
+/// `batch add` always opens a NEW batch; opening one while another batch is still
+/// open silently fragments the ledger (each later `add` opens yet another batch).
+/// Reject it and point the caller at `append`/`finish` instead.
+fn ensure_no_open_batch(batches: &[BatchEntry]) -> Result<()> {
+    if let Some(open) = batches.iter().find(|batch| batch.is_open()) {
+        bail!(
+            "batch {} is still open (started: {}); append progress with `memroute batch append --batch {} --note ...` or close it with `memroute batch finish --batch {}` before opening a new one",
+            open.number, open.started, open.number, open.number
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn batch_command(
     root: &Path,
     config: &Config,
@@ -385,6 +398,7 @@ pub(crate) fn batch_command(
             let domain = resolve_domain(root, config, &domain)?.name.clone();
             let (_ws_root, path, relative) = batch_file(root, config, &domain, &task)?;
             let mut batches = read_batch(&path, &task)?;
+            ensure_no_open_batch(&batches)?;
             let number = batches.iter().map(|batch| batch.number).max().unwrap_or(0) + 1;
             let title = title.unwrap_or_default();
             if title.contains('\n') || title.contains('#') {
@@ -765,6 +779,23 @@ mod tests {
         assert_eq!(parse_batch_heading("状态总览"), None);
         assert_eq!(batch_heading(2, "部署验证"), "## 批次 2：部署验证");
         assert_eq!(batch_heading(2, ""), "## 批次 2");
+    }
+
+    #[test]
+    fn ensure_no_open_batch_rejects_when_a_batch_is_open() {
+        let open_batch = BatchEntry {
+            number: 2,
+            title: String::new(),
+            started: "2026-01-01 09:00".to_owned(),
+            ended: OPEN_MARK.to_owned(),
+            step: String::new(),
+            result: OPEN_MARK.to_owned(),
+            records: Vec::new(),
+        };
+        assert!(ensure_no_open_batch(&[open_batch.clone()]).is_err());
+        let mut closed = open_batch;
+        closed.ended = "2026-01-01 09:30".to_owned();
+        assert!(ensure_no_open_batch(&[closed]).is_ok());
     }
 
     #[test]

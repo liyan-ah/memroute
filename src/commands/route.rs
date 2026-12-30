@@ -5,6 +5,7 @@ use policy_kernel::constants::{
     KIND_EXTERNAL_AUTHORITY, KIND_PLAN, KIND_RUNBOOK, KIND_STABLE_FACT, KIND_TASK_EXPERIENCE,
     PLANS_DIR, TASKS_DIR,
 };
+use policy_kernel::query::query_terms;
 use serde::Serialize;
 
 use crate::{
@@ -47,6 +48,8 @@ pub(crate) struct RouteOutput {
     batches: Vec<TaskBatches>,
     #[serde(skip_serializing_if = "Option::is_none")]
     recall: Option<RecallReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vocab: Option<VocabMatchReport>,
     notes: Vec<String>,
 }
 
@@ -61,6 +64,61 @@ pub(crate) struct RecallReport {
     terms_matched: Vec<String>,
     terms_missing: Vec<String>,
     coverage_percent: usize,
+}
+
+/// One synonym pair expanded from a query term at query time.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub(crate) struct SynonymExpansion {
+    from: String,
+    to: String,
+}
+
+/// Dictionary contributions resolved automatically at query time, echoed back so
+/// callers can see which entity terms and synonyms the dictionaries added without
+/// having to specify `--entities` explicitly (a misspelled explicit entity acts as
+/// a hard filter and yields zero candidates).
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub(crate) struct VocabMatchReport {
+    /// Dictionary entity terms found in the query text (longest match first;
+    /// terms shadowed by a longer match are dropped).
+    entity_terms: Vec<String>,
+    /// Synonym pairs expanded from query terms (mirrors the capped query-time
+    /// expansion in `search::build_query`).
+    synonyms_expanded: Vec<SynonymExpansion>,
+    /// Entities passed explicitly via `--entities`.
+    explicit_entities: Vec<String>,
+}
+
+/// Resolve the dictionary entries the query triggers automatically. The expansion
+/// set mirrors what `search::build_query` adds at query time so the report always
+/// matches the actual retrieval behavior.
+pub(crate) fn vocab_report(
+    vocab: &Vocab,
+    query: &str,
+    explicit_entities: &[String],
+) -> Option<VocabMatchReport> {
+    let entity_terms = vocab.entity_terms_in(query);
+    let mut synonyms_expanded = Vec::new();
+    for term in query_terms(query) {
+        for to in vocab.synonyms_for(&term) {
+            synonyms_expanded.push(SynonymExpansion {
+                from: term.clone(),
+                to,
+            });
+        }
+    }
+    synonyms_expanded.sort_by(|left, right| (&left.from, &left.to).cmp(&(&right.from, &right.to)));
+    synonyms_expanded.dedup();
+    synonyms_expanded.truncate(12);
+    let explicit_entities = explicit_entities.to_vec();
+    if entity_terms.is_empty() && synonyms_expanded.is_empty() && explicit_entities.is_empty() {
+        return None;
+    }
+    Some(VocabMatchReport {
+        entity_terms,
+        synonyms_expanded,
+        explicit_entities,
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -162,7 +220,19 @@ pub(crate) fn route_command(
         (Vec::new(), Vec::new())
     };
     let recall = recall_report(&args, &query, &l1_context, &l2_context, &refs);
+    let vocab_matches = vocab_report(&vocab, &query, &args.entities);
     let mut notes = route_notes(&args, &scopes, &refs, &dependencies);
+    if let Some(report) = &vocab_matches {
+        let expansions = report
+            .synonyms_expanded
+            .iter()
+            .map(|pair| format!("{}->{}", pair.from, pair.to))
+            .collect::<Vec<_>>();
+        notes.push(format!(
+            "Vocabulary auto-match (query-time, no explicit --entities needed): entity terms {:?}, synonym expansions {:?}; explicit --entities {:?} act as a hard filter.",
+            report.entity_terms, expansions, report.explicit_entities
+        ));
+    }
     if let Some(recall) = &recall
         && recall.coverage_percent < 100
     {
@@ -191,6 +261,7 @@ pub(crate) fn route_command(
         dependencies,
         batches,
         recall,
+        vocab: vocab_matches,
         notes,
     };
     if let (Some(event_log), Some(request_id)) = (event_log, &request_id) {
@@ -713,5 +784,53 @@ mod tests {
         ];
         let ranked = rank_route_candidates(candidates, None, 2);
         assert_eq!(ranked[0].kind, KIND_STABLE_FACT);
+    }
+
+    #[test]
+    fn vocab_report_detects_entity_terms_and_synonym_expansions() {
+        let mut vocab = Vocab::default();
+        vocab.entities = vec!["influxdb".to_owned()];
+        vocab.synonyms = vec![vec!["mke".to_owned(), "influxdb".to_owned()]];
+        let report = vocab_report(&vocab, "mke cluster load check", &[]).unwrap();
+        // "influxdb" does not appear in the query, so no entity term matches;
+        // the synonym pair mke -> influxdb IS expanded at query time.
+        assert!(report.entity_terms.is_empty());
+        assert_eq!(
+            report.synonyms_expanded,
+            vec![SynonymExpansion {
+                from: "mke".to_owned(),
+                to: "influxdb".to_owned()
+            }]
+        );
+        assert!(report.explicit_entities.is_empty());
+    }
+
+    #[test]
+    fn vocab_report_reports_entity_terms_present_in_query() {
+        let mut vocab = Vocab::default();
+        vocab.entities = vec!["iox-router".to_owned()];
+        let report = vocab_report(&vocab, "check iox-router write failures", &[]).unwrap();
+        assert_eq!(report.entity_terms, vec!["iox-router"]);
+        assert!(report.synonyms_expanded.is_empty());
+    }
+
+    #[test]
+    fn vocab_report_echoes_explicit_entities_without_dictionary_hits() {
+        let vocab = Vocab::default();
+        let report = vocab_report(
+            &vocab,
+            "nothing relevant",
+            &["iox-worker-shared-51".to_owned()],
+        )
+        .unwrap();
+        assert!(report.entity_terms.is_empty());
+        assert!(report.synonyms_expanded.is_empty());
+        assert_eq!(report.explicit_entities, vec!["iox-worker-shared-51"]);
+    }
+
+    #[test]
+    fn vocab_report_is_none_without_matches_or_explicit_entities() {
+        let vocab = Vocab::default();
+        assert!(vocab_report(&vocab, "completely unrelated query", &[]).is_none());
     }
 }
