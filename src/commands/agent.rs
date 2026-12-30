@@ -130,7 +130,7 @@ pub(crate) fn task_context_command(
     event_log: Option<&EventLog>,
 ) -> Result<()> {
     let started = Instant::now();
-    let record = load_task(root, config, &args.domain, &args.task)?;
+    let record = load_task(root, config, args.domain.name(), args.task.name())?;
     let manifest = read_manifest(&root.join(&config.manifest_path))?;
     let mut notes = Vec::new();
     if record.batch_path.is_none() {
@@ -245,7 +245,7 @@ pub(crate) fn finish_task_command(
     event_log: Option<&EventLog>,
 ) -> Result<()> {
     let started = Instant::now();
-    let record = load_task(root, config, &args.domain, &args.task)?;
+    let record = load_task(root, config, args.domain.name(), args.task.name())?;
     let candidates = promotion_candidates(root, config, &record.domain, &record.task)?;
     let feedback = feedback_coverage(event_log, &record.domain, &record.task);
     let batches = batch_views(&record.batch_entries);
@@ -304,7 +304,7 @@ pub(crate) fn prompt_command(
     event_log: Option<&EventLog>,
 ) -> Result<()> {
     let started = Instant::now();
-    let record = load_task(root, config, &args.domain, &args.task)?;
+    let record = load_task(root, config, args.domain.name(), args.task.name())?;
     let agents_rules = fs::read_to_string(record.domain_root.join(AGENTS_FILE))
         .with_context(|| format!("read {AGENTS_FILE}"))?;
     let mut prompt = String::new();

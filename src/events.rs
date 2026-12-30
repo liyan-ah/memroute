@@ -226,9 +226,6 @@ pub(crate) fn parse_logged_event(value: serde_json::Value) -> Result<Option<Logg
 }
 
 pub(crate) fn event_log_for_cli(root: &Path, cli: &Cli) -> Option<EventLog> {
-    if cli.no_event_log {
-        return None;
-    }
     let requested_path = match cli.event_log.as_deref() {
         Some("off") => return None,
         Some(path) => PathBuf::from(path),
@@ -398,7 +395,6 @@ mod tests {
         let mut cli = Cli {
             root: None,
             event_log: None,
-            no_event_log: false,
             json: false,
             no_index: false,
             command: Command::Index(IndexArgs { force: false }),
@@ -416,10 +412,6 @@ mod tests {
         );
 
         cli.event_log = Some("off".to_owned());
-        assert!(event_log_for_cli(root, &cli).is_none());
-
-        cli.event_log = None;
-        cli.no_event_log = true;
         assert!(event_log_for_cli(root, &cli).is_none());
     }
 

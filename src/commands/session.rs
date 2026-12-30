@@ -94,19 +94,19 @@ fn begin_session(
     begin: &crate::cli::SessionBeginArgs,
     event_log: Option<&EventLog>,
 ) -> Result<()> {
-    let domain = crate::config::resolve_domain(root, config, &begin.domain)?;
+    let domain = crate::config::resolve_domain(root, config, begin.domain.name())?;
     let id = format!(
         "session_{}",
         value_fingerprint(&format!(
             "{}:{}:{}",
             domain.name,
-            begin.task,
+            begin.task.name(),
             epoch_millis()
         ))
     );
     let session = Session {
         id,
-        task: begin.task.clone(),
+        task: begin.task.name().to_owned(),
         domain: domain.name.clone(),
         started_at: now_stamp(),
         ended_at: None,

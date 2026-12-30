@@ -23,7 +23,7 @@ use serde::Serialize;
 use crate::{
     cli::{
         BatchAddArgs, BatchAppendArgs, BatchArgs, BatchCommand, BatchFinishArgs, BatchListArgs,
-        BatchRemoveArgs, BatchUpdateArgs,
+        BatchRemoveArgs, BatchUpdateArgs, DomainArg, TaskArg,
     },
     commands::{
         index::maybe_rebuild_index,
@@ -374,12 +374,17 @@ fn ensure_no_open_batch(batches: &[BatchEntry]) -> Result<()> {
     if let Some(open) = batches.iter().find(|batch| batch.is_open()) {
         bail!(
             "batch {} is still open (started: {}); append progress with `memroute batch append --batch {} --note ...` or close it with `memroute batch finish --batch {}` before opening a new one",
-            open.number, open.started, open.number, open.number
+            open.number,
+            open.started,
+            open.number,
+            open.number
         );
     }
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)] // batch_command 是 8 个子命令的扁平调度器,
+// 拆分会把每个 op 的输出构造散落到子函数,收益低于连贯性
 pub(crate) fn batch_command(
     root: &Path,
     config: &Config,
@@ -389,8 +394,8 @@ pub(crate) fn batch_command(
     let started = Instant::now();
     match args.command {
         BatchCommand::Add(BatchAddArgs {
-            domain,
-            task,
+            domain: DomainArg { domain },
+            task: TaskArg { task },
             title,
             step,
             started: started_at,
@@ -449,8 +454,8 @@ pub(crate) fn batch_command(
             Ok(())
         }
         BatchCommand::Finish(BatchFinishArgs {
-            domain,
-            task,
+            domain: DomainArg { domain },
+            task: TaskArg { task },
             batch,
             ended,
             result,
@@ -502,8 +507,8 @@ pub(crate) fn batch_command(
             )
         }
         BatchCommand::Update(BatchUpdateArgs {
-            domain,
-            task,
+            domain: DomainArg { domain },
+            task: TaskArg { task },
             batch,
             step,
             result,
@@ -557,8 +562,8 @@ pub(crate) fn batch_command(
             )
         }
         BatchCommand::Append(BatchAppendArgs {
-            domain,
-            task,
+            domain: DomainArg { domain },
+            task: TaskArg { task },
             batch,
             note,
             request_id,
@@ -630,7 +635,10 @@ pub(crate) fn batch_command(
                 notes,
             )
         }
-        BatchCommand::List(BatchListArgs { domain, task }) => {
+        BatchCommand::List(BatchListArgs {
+            domain: DomainArg { domain },
+            task: TaskArg { task },
+        }) => {
             let domain = resolve_domain(root, config, &domain)?.name.clone();
             let (_ws_root, path, relative) = batch_file(root, config, &domain, &task)?;
             let batches = read_batch(&path, &task)?;
@@ -658,8 +666,8 @@ pub(crate) fn batch_command(
             })
         }
         BatchCommand::Remove(BatchRemoveArgs {
-            domain,
-            task,
+            domain: DomainArg { domain },
+            task: TaskArg { task },
             batch,
             yes,
         }) => {
@@ -792,7 +800,7 @@ mod tests {
             result: OPEN_MARK.to_owned(),
             records: Vec::new(),
         };
-        assert!(ensure_no_open_batch(&[open_batch.clone()]).is_err());
+        assert!(ensure_no_open_batch(std::slice::from_ref(&open_batch)).is_err());
         let mut closed = open_batch;
         closed.ended = "2026-01-01 09:30".to_owned();
         assert!(ensure_no_open_batch(&[closed]).is_ok());

@@ -40,16 +40,19 @@ pub(crate) struct PromotionCandidate {
 pub(crate) fn review_command(
     root: &Path,
     config: &Config,
-    args: ReviewArgs,
+    args: &ReviewArgs,
     event_log: Option<&EventLog>,
 ) -> Result<()> {
     let started = Instant::now();
     ensure_index(root, config)?;
-    let domain = resolve_domain(root, config, &args.domain)?;
+    let domain = resolve_domain(root, config, args.domain.name())?;
     let domain_root = root.join(&domain.path);
-    let task_path = domain_root.join(TASKS_DIR).join(&args.task).join("task.md");
+    let task_path = domain_root
+        .join(TASKS_DIR)
+        .join(args.task.name())
+        .join("task.md");
     let relative_task_path = relative_path(&domain_root, &task_path)?;
-    let candidates = promotion_candidates(root, config, &domain.name, &args.task)?;
+    let candidates = promotion_candidates(root, config, &domain.name, args.task.name())?;
 
     let content = fs::read_to_string(&task_path)?;
     let sources = extract_urls(&content);
@@ -71,7 +74,7 @@ pub(crate) fn review_command(
     }
     let output = ReviewOutput {
         domain: domain.name.clone(),
-        task: args.task,
+        task: args.task.name().to_owned(),
         task_path: relative_task_path,
         sources,
         promotion_candidates: candidates,

@@ -68,7 +68,7 @@ pub(crate) fn list_command(
     let started = Instant::now();
     ensure_index(root, config)?;
     let vocab = Vocab::load(root)?;
-    let domain = resolve_domain(root, config, &args.domain)?;
+    let domain = resolve_domain(root, config, args.domain.name())?;
     let domain_root = root.join(&domain.path);
     let index = open_index(root, config)?;
     let fields = Fields::from_schema(&index.schema())?;

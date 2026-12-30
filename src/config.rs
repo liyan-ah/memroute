@@ -156,6 +156,10 @@ pub(crate) fn require_domain<'a>(config: &'a Config, name: &str) -> Result<&'a D
 /// Resolve the domain for a command. A non-empty `name` is validated as an
 /// enabled domain; an empty `name` (the `--domain` default) is inferred from
 /// the process working directory by matching the configured domain paths.
+///
+/// Inference failure is a **caller input error**, reported as the structured
+/// `missing_domain` payload (not `internal_error`): MCP callers must pass an
+/// explicit `domain` because the server process cwd is not inside any domain.
 pub(crate) fn resolve_domain<'a>(
     root: &Path,
     config: &'a Config,
@@ -165,10 +169,16 @@ pub(crate) fn resolve_domain<'a>(
         return require_domain(config, name);
     }
     let cwd = std::env::current_dir().context("read current working directory")?;
-    domain_for_path(root, config, &cwd).with_context(|| {
-        "no --domain given and the current directory is not inside an enabled domain; \
-         pass --domain <name> (see `memroute status`)"
-    })
+    match domain_for_path(root, config, &cwd) {
+        Ok(domain) => Ok(domain),
+        Err(inner) => Err(crate::error::fail(
+            "missing_domain",
+            format!(
+                "no --domain given and the current directory is not inside an enabled domain; \
+                 pass --domain <name> (see `memroute status`). {inner}"
+            ),
+        ))?,
+    }
 }
 
 pub(crate) fn split_domain_path(config: &Config, requested: &str) -> (Option<String>, String) {

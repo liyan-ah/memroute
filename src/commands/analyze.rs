@@ -81,7 +81,7 @@ pub(crate) fn analyze_command(
     event_log: Option<&EventLog>,
 ) -> Result<()> {
     let event_log = event_log.context(
-        "analyze requires the local event log; omit `--no-event-log` and use the event log that contains route and feedback records",
+        "analyze requires the local event log; do not run with `--event-log off` and use the event log that contains route and feedback records",
     )?;
     if let Some(domain) = args.domain.as_deref() {
         require_domain(config, domain)?;

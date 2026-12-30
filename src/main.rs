@@ -64,7 +64,7 @@ fn run(cli: Cli) -> Result<()> {
             commands::audit::audit_command(&root, &config, &args, event_log.as_ref())
         }
         Command::Review(args) => {
-            commands::review::review_command(&root, &config, args, event_log.as_ref())
+            commands::review::review_command(&root, &config, &args, event_log.as_ref())
         }
         Command::Impact(args) => {
             commands::impact::impact_command(&root, &config, args, event_log.as_ref())

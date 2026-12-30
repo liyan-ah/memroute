@@ -788,13 +788,14 @@ mod tests {
 
     #[test]
     fn vocab_report_detects_entity_terms_and_synonym_expansions() {
-        let mut vocab = Vocab::default();
-        vocab.entities = vec!["influxdb".to_owned()];
-        vocab.synonyms = vec![vec!["mke".to_owned(), "influxdb".to_owned()]];
+        let vocab = Vocab {
+            entities: vec!["influxdb".to_owned()],
+            synonyms: vec![vec!["mke".to_owned(), "influxdb".to_owned()]],
+        };
         let report = vocab_report(&vocab, "mke cluster load check", &[]).unwrap();
         // "influxdb" does not appear in the query, so no entity term matches;
         // the synonym pair mke -> influxdb IS expanded at query time.
-        assert!(report.entity_terms.is_empty());
+        assert_eq!(report.entity_terms, Vec::<String>::new());
         assert_eq!(
             report.synonyms_expanded,
             vec![SynonymExpansion {
@@ -802,16 +803,18 @@ mod tests {
                 to: "influxdb".to_owned()
             }]
         );
-        assert!(report.explicit_entities.is_empty());
+        assert_eq!(report.explicit_entities, Vec::<String>::new());
     }
 
     #[test]
     fn vocab_report_reports_entity_terms_present_in_query() {
-        let mut vocab = Vocab::default();
-        vocab.entities = vec!["iox-router".to_owned()];
+        let vocab = Vocab {
+            entities: vec!["iox-router".to_owned()],
+            ..Default::default()
+        };
         let report = vocab_report(&vocab, "check iox-router write failures", &[]).unwrap();
         assert_eq!(report.entity_terms, vec!["iox-router"]);
-        assert!(report.synonyms_expanded.is_empty());
+        assert_eq!(report.synonyms_expanded, Vec::<SynonymExpansion>::new());
     }
 
     #[test]
@@ -823,8 +826,8 @@ mod tests {
             &["iox-worker-shared-51".to_owned()],
         )
         .unwrap();
-        assert!(report.entity_terms.is_empty());
-        assert!(report.synonyms_expanded.is_empty());
+        assert_eq!(report.entity_terms, Vec::<String>::new());
+        assert_eq!(report.synonyms_expanded, Vec::<SynonymExpansion>::new());
         assert_eq!(report.explicit_entities, vec!["iox-worker-shared-51"]);
     }
 

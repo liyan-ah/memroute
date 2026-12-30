@@ -414,12 +414,33 @@ fn push_positional_list(args: &mut Vec<String>, value: Option<&Value>) {
     }
 }
 
+/// Sorted property keys visible to this tool call. Error messages echo the
+/// keys (never the values — `body`/`review_source` may carry sensitive text)
+/// so a "requires X" failure immediately shows whether X was received at all
+/// (client-side serialization can silently drop a property).
+fn received_property_keys(arguments: &Value) -> String {
+    let mut keys: Vec<&str> = Vec::new();
+    if let Some(object) = arguments.as_object() {
+        keys.extend(object.keys().map(String::as_str));
+    }
+    keys.sort_unstable();
+    keys.join(", ")
+}
+
 fn require_action(arguments: &Value, tool: &str, allowed: &str) -> Result<String, RpcError> {
     arguments
         .get("action")
         .and_then(Value::as_str)
         .map(str::to_owned)
-        .ok_or_else(|| RpcError::new(-32602, format!("{tool} requires `action` ({allowed})")))
+        .ok_or_else(|| {
+            RpcError::new(
+                -32602,
+                format!(
+                    "{tool} requires `action` ({allowed}); received properties: {}",
+                    received_property_keys(arguments)
+                ),
+            )
+        })
 }
 
 /// Event log location to echo in tool responses: an explicit `--event-log`
@@ -564,13 +585,37 @@ fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<Stri
             );
         }
         "write" => {
-            let op = arguments.get("op").and_then(Value::as_str).ok_or_else(|| {
-                RpcError::new(
-                    -32602,
-                    "write requires `op` (create|update|delete|batch|index|vocab|plan|session)",
-                )
-            })?;
-            match op {
+            // `action` aliases `op` for the non-batch ops (batch's `action`
+            // selects a subcommand whose value set is disjoint from the op
+            // list, so the filter cannot swallow it). Clients conflate the
+            // two names, and rejecting `action: "create"` as missing `op`
+            // costs a full retry round.
+            let mut action_alias_used = false;
+            let op = arguments
+                .get("op")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    arguments.get("action").and_then(Value::as_str).filter(|candidate| {
+                        matches!(
+                            *candidate,
+                            "create" | "update" | "delete" | "index" | "vocab" | "plan" | "session"
+                        )
+                    })
+                })
+                .map(|op| {
+                    action_alias_used = arguments.get("op").is_none();
+                    op.to_owned()
+                })
+                .ok_or_else(|| {
+                    RpcError::new(
+                        -32602,
+                        format!(
+                            "write requires `op` (create|update|delete|batch|index|vocab|plan|session); received properties: {}",
+                            received_property_keys(arguments)
+                        ),
+                    )
+                })?;
+            match op.as_str() {
                 "create" | "update" | "delete" | "batch" | "index" | "vocab" | "plan"
                 | "session" => {}
                 other => {
@@ -582,19 +627,25 @@ fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<Stri
                     ));
                 }
             }
-            args.push(op.to_owned());
+            args.push(op.clone());
             // Per-op property contract: a property that the selected op (or, for
             // `batch`, the selected action) does not consume is either silently
             // dropped today or forwarded blindly and rejected by clap with
             // "unexpected argument". Reject it here, once, naming what is
             // accepted, so the caller can fix the call in a single step.
             let action_hint = arguments.get("action").and_then(Value::as_str);
-            let provided: Vec<String> = arguments
-                .as_object()
-                .map_or_else(Vec::new, |object| object.keys().cloned().collect());
-            let unexpected = mcp_write_contract::unexpected_properties(op, action_hint, &provided);
+            // An `action` consumed as the op alias (e.g. `action: "create"` with
+            // no `op`) is already spent: it must not be reported as unexpected.
+            let provided: Vec<String> = arguments.as_object().map_or_else(Vec::new, |object| {
+                object
+                    .keys()
+                    .filter(|key| !(action_alias_used && key.as_str() == "action"))
+                    .cloned()
+                    .collect()
+            });
+            let unexpected = mcp_write_contract::unexpected_properties(&op, action_hint, &provided);
             if !unexpected.is_empty() {
-                let allowed = mcp_write_contract::allowed_properties(op, action_hint);
+                let allowed = mcp_write_contract::allowed_properties(&op, action_hint);
                 return Err(RpcError::new(
                     -32602,
                     format!(
@@ -602,7 +653,7 @@ fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<Stri
                     ),
                 ));
             }
-            match op {
+            match op.as_str() {
                 "index" => push_flag(&mut args, "--force", arguments.get("force")),
                 "session" => {
                     let action = require_action(arguments, "write session", "begin|end|list")?;
@@ -646,7 +697,10 @@ fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<Stri
                         .ok_or_else(|| {
                             RpcError::new(
                                 -32602,
-                                format!("write {op} requires `kind` (memory|task|plan|ref)"),
+                                format!(
+                                    "write {op} requires `kind` (memory|task|plan|ref); received properties: {}",
+                                    received_property_keys(arguments)
+                                ),
                             )
                         })?;
                     args.push(kind.to_owned());
@@ -967,7 +1021,7 @@ fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             "write",
-            "Write operations behind one entry point. `op` selects create|update|delete|batch|index|vocab|plan|session; the other properties apply per op (see each description). Each op (and, for `batch`, each action) accepts only its own properties: a property outside that set is rejected with the accepted list, so fix the call in one step. Knowledge writes stay governed: update replace requires expected_hash (take it from list's `section_hash`, never the whole-file `file_hash`); delete requires an explicit `dry_run` (preview dependents) or `yes` (execute).",
+            "Write operations behind one entry point. `op` selects create|update|delete|batch|index|vocab|plan|session; `action` aliases `op` for the non-batch ops (batch uses `action` for its subcommand). Per-op required properties: create/update/delete need `kind` plus the kind's locator (`topic`/`task`/`scenario`/`name`, or `path`); batch add/finish/update need `task`; index needs nothing; vocab/plan/session need `action`. Pass an explicit `domain` for create/update/delete/index/vocab/plan/session when the server cwd is not inside an enabled domain, otherwise the call fails with a missing_domain error. Each op (and, for `batch`, each action) accepts only its own properties: a property outside that set is rejected with the accepted list, so fix the call in one step. Failure messages echo the received property keys (never values) so a dropped parameter is visible immediately. Knowledge writes stay governed: update replace requires expected_hash (take it from list's `section_hash`, never the whole-file `file_hash`; an append-only section rejects `append` and must use replace); delete requires an explicit `dry_run` (preview dependents) or `yes` (execute).",
             &json!({
                 "type": "object",
                 "properties": {
@@ -977,7 +1031,7 @@ fn tool_definitions() -> Vec<Value> {
                     "kind": string_property(
                         "create/update/delete only: memory|task|plan|ref; it selects the locator argument (topic for memory, task for task, scenario for plan, name for ref)"
                     ),
-                    "action": string_property("batch: add|finish|update|append|list|remove; vocab: list|add|remove|stats|export|import; plan: check|rebind; session: begin|end|list"),
+                    "action": string_property("aliases `op` for the non-batch ops (create|update|delete|index|vocab|plan|session); batch: add|finish|update|append|list|remove; vocab: list|add|remove|stats|export|import; plan: check|rebind; session: begin|end|list"),
                     "domain": string_property("Target domain; defaults to the domain containing the working directory"),
                     "topic": string_property("memory topic"),
                     "task": string_property("Task name"),

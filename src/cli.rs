@@ -28,17 +28,8 @@ pub(crate) struct Cli {
 
     /// Local JSONL event log; `off` disables logging. Relative paths resolve from the
     /// workspace root. Feedback is unavailable when logging is disabled.
-    #[arg(
-        long,
-        global = true,
-        value_name = "PATH|off",
-        conflicts_with = "no_event_log"
-    )]
+    #[arg(long, value_name = "PATH|off")]
     pub(crate) event_log: Option<String>,
-
-    /// Deprecated: use `--event-log off` instead.
-    #[arg(long, global = true, hide = true)]
-    pub(crate) no_event_log: bool,
 
     /// Produce JSON for agents and other callers.
     #[arg(long, global = true)]
@@ -50,6 +41,34 @@ pub(crate) struct Cli {
 
     #[command(subcommand)]
     pub(crate) command: Command,
+}
+
+/// Target domain. Empty (the default) infers the enabled domain from the
+/// process working directory; callers outside every domain (for example the
+/// MCP server) must pass an explicit name.
+#[derive(Args, Debug, Clone)]
+pub(crate) struct DomainArg {
+    #[arg(long, default_value = "")]
+    pub(crate) domain: String,
+}
+
+impl DomainArg {
+    pub(crate) fn name(&self) -> &str {
+        &self.domain
+    }
+}
+
+/// Task name (the directory under `tasks/`).
+#[derive(Args, Debug, Clone)]
+pub(crate) struct TaskArg {
+    #[arg(long)]
+    pub(crate) task: String,
+}
+
+impl TaskArg {
+    pub(crate) fn name(&self) -> &str {
+        &self.task
+    }
 }
 
 #[derive(Subcommand, Debug)]
@@ -439,10 +458,10 @@ pub(crate) enum BatchCommand {
 
 #[derive(Args, Debug)]
 pub(crate) struct BatchAddArgs {
-    #[arg(long, default_value = "")]
-    pub(crate) domain: String,
-    #[arg(long)]
-    pub(crate) task: String,
+    #[command(flatten)]
+    pub(crate) domain: DomainArg,
+    #[command(flatten)]
+    pub(crate) task: TaskArg,
     #[arg(long)]
     pub(crate) title: Option<String>,
     /// Step name or number from `task.md` (`任务拆解`).
@@ -455,10 +474,10 @@ pub(crate) struct BatchAddArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct BatchFinishArgs {
-    #[arg(long, default_value = "")]
-    pub(crate) domain: String,
-    #[arg(long)]
-    pub(crate) task: String,
+    #[command(flatten)]
+    pub(crate) domain: DomainArg,
+    #[command(flatten)]
+    pub(crate) task: TaskArg,
     #[arg(long)]
     pub(crate) batch: u32,
     /// End time (default: now).
@@ -470,10 +489,10 @@ pub(crate) struct BatchFinishArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct BatchUpdateArgs {
-    #[arg(long, default_value = "")]
-    pub(crate) domain: String,
-    #[arg(long)]
-    pub(crate) task: String,
+    #[command(flatten)]
+    pub(crate) domain: DomainArg,
+    #[command(flatten)]
+    pub(crate) task: TaskArg,
     #[arg(long)]
     pub(crate) batch: u32,
     #[arg(long, allow_hyphen_values = true)]
@@ -484,10 +503,10 @@ pub(crate) struct BatchUpdateArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct BatchAppendArgs {
-    #[arg(long, default_value = "")]
-    pub(crate) domain: String,
-    #[arg(long)]
-    pub(crate) task: String,
+    #[command(flatten)]
+    pub(crate) domain: DomainArg,
+    #[command(flatten)]
+    pub(crate) task: TaskArg,
     #[arg(long)]
     pub(crate) batch: u32,
     #[arg(long, allow_hyphen_values = true)]
@@ -501,18 +520,18 @@ pub(crate) struct BatchAppendArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct BatchListArgs {
-    #[arg(long, default_value = "")]
-    pub(crate) domain: String,
-    #[arg(long)]
-    pub(crate) task: String,
+    #[command(flatten)]
+    pub(crate) domain: DomainArg,
+    #[command(flatten)]
+    pub(crate) task: TaskArg,
 }
 
 #[derive(Args, Debug)]
 pub(crate) struct BatchRemoveArgs {
-    #[arg(long, default_value = "")]
-    pub(crate) domain: String,
-    #[arg(long)]
-    pub(crate) task: String,
+    #[command(flatten)]
+    pub(crate) domain: DomainArg,
+    #[command(flatten)]
+    pub(crate) task: TaskArg,
     #[arg(long)]
     pub(crate) batch: u32,
     #[arg(long)]
@@ -589,8 +608,8 @@ pub(crate) struct ListArgs {
     pub(crate) target: Option<String>,
 
     /// Domain declared in memroute.toml.
-    #[arg(long, default_value = "")]
-    pub(crate) domain: String,
+    #[command(flatten)]
+    pub(crate) domain: DomainArg,
 
     /// Limit results to selected content kinds. May be supplied more than once.
     #[arg(long = "kind", value_enum)]
@@ -635,26 +654,26 @@ pub(crate) struct StatusArgs {}
 
 #[derive(Args, Debug)]
 pub(crate) struct TaskContextArgs {
-    #[arg(long, default_value = "")]
-    pub(crate) domain: String,
-    #[arg(long)]
-    pub(crate) task: String,
+    #[command(flatten)]
+    pub(crate) domain: DomainArg,
+    #[command(flatten)]
+    pub(crate) task: TaskArg,
 }
 
 #[derive(Args, Debug)]
 pub(crate) struct FinishTaskArgs {
-    #[arg(long, default_value = "")]
-    pub(crate) domain: String,
-    #[arg(long)]
-    pub(crate) task: String,
+    #[command(flatten)]
+    pub(crate) domain: DomainArg,
+    #[command(flatten)]
+    pub(crate) task: TaskArg,
 }
 
 #[derive(Args, Debug)]
 pub(crate) struct PromptArgs {
-    #[arg(long, default_value = "")]
-    pub(crate) domain: String,
-    #[arg(long)]
-    pub(crate) task: String,
+    #[command(flatten)]
+    pub(crate) domain: DomainArg,
+    #[command(flatten)]
+    pub(crate) task: TaskArg,
 }
 
 #[derive(Args, Debug)]
@@ -678,10 +697,10 @@ pub(crate) enum SessionCommand {
 
 #[derive(Args, Debug)]
 pub(crate) struct SessionBeginArgs {
-    #[arg(long, default_value = "")]
-    pub(crate) domain: String,
-    #[arg(long)]
-    pub(crate) task: String,
+    #[command(flatten)]
+    pub(crate) domain: DomainArg,
+    #[command(flatten)]
+    pub(crate) task: TaskArg,
 }
 
 #[derive(Args, Debug)]
@@ -703,12 +722,12 @@ pub(crate) struct GapsArgs {
 #[derive(Args, Debug)]
 pub(crate) struct ReviewArgs {
     /// Domain containing the task.
-    #[arg(long, default_value = "")]
-    pub(crate) domain: String,
+    #[command(flatten)]
+    pub(crate) domain: DomainArg,
 
     /// Task name, relative to tasks/.
-    #[arg(long)]
-    pub(crate) task: String,
+    #[command(flatten)]
+    pub(crate) task: TaskArg,
 }
 
 #[derive(Args, Debug)]
