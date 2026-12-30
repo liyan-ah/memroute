@@ -427,6 +427,24 @@ fn received_property_keys(arguments: &Value) -> String {
     keys.join(", ")
 }
 
+/// Message for a `write` call that supplies neither `op` nor a usable
+/// `action` alias. When `action` is a batch sub-command name the caller almost
+/// certainly meant `op: "batch"`, so say so instead of repeating the op list.
+fn write_missing_op_message(arguments: &Value) -> String {
+    let received = received_property_keys(arguments);
+    if let Some(action) = arguments.get("action").and_then(Value::as_str)
+        && mcp_write_contract::is_batch_action(action)
+    {
+        return format!(
+            "write requires `op`: `action: \"{action}\"` is a batch sub-command, not an op. Pass \
+             op: \"batch\" with action: \"{action}\"; received properties: {received}"
+        );
+    }
+    format!(
+        "write requires `op` (create|update|delete|batch|index|vocab|plan|session); received properties: {received}"
+    )
+}
+
 fn require_action(arguments: &Value, tool: &str, allowed: &str) -> Result<String, RpcError> {
     arguments
         .get("action")
@@ -585,9 +603,11 @@ fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<Stri
             );
         }
         "write" => {
-            // `action` aliases `op` for the non-batch ops (batch's `action`
-            // selects a subcommand whose value set is disjoint from the op
-            // list, so the filter cannot swallow it). Clients conflate the
+            // `action` aliases `op` for the non-batch ops, and for `batch`
+            // only when its value is the literal `batch` (the batch
+            // sub-command names `update` / `remove` collide with op names, so
+            // a bare `action: "update"` stays `op: "update"` and the
+            // sub-command must be supplied separately). Clients conflate the
             // two names, and rejecting `action: "create"` as missing `op`
             // costs a full retry round.
             let mut action_alias_used = false;
@@ -595,26 +615,28 @@ fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<Stri
                 .get("op")
                 .and_then(Value::as_str)
                 .or_else(|| {
-                    arguments.get("action").and_then(Value::as_str).filter(|candidate| {
-                        matches!(
-                            *candidate,
-                            "create" | "update" | "delete" | "index" | "vocab" | "plan" | "session"
-                        )
-                    })
+                    arguments
+                        .get("action")
+                        .and_then(Value::as_str)
+                        .filter(|candidate| {
+                            matches!(
+                                *candidate,
+                                "create"
+                                    | "update"
+                                    | "delete"
+                                    | "batch"
+                                    | "index"
+                                    | "vocab"
+                                    | "plan"
+                                    | "session"
+                            )
+                        })
                 })
                 .map(|op| {
                     action_alias_used = arguments.get("op").is_none();
                     op.to_owned()
                 })
-                .ok_or_else(|| {
-                    RpcError::new(
-                        -32602,
-                        format!(
-                            "write requires `op` (create|update|delete|batch|index|vocab|plan|session); received properties: {}",
-                            received_property_keys(arguments)
-                        ),
-                    )
-                })?;
+                .ok_or_else(|| RpcError::new(-32602, write_missing_op_message(arguments)))?;
             match op.as_str() {
                 "create" | "update" | "delete" | "batch" | "index" | "vocab" | "plan"
                 | "session" => {}
@@ -633,9 +655,16 @@ fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<Stri
             // dropped today or forwarded blindly and rejected by clap with
             // "unexpected argument". Reject it here, once, naming what is
             // accepted, so the caller can fix the call in a single step.
-            let action_hint = arguments.get("action").and_then(Value::as_str);
             // An `action` consumed as the op alias (e.g. `action: "create"` with
-            // no `op`) is already spent: it must not be reported as unexpected.
+            // no `op`) is already spent: it must not be reported as unexpected,
+            // and it must not be mistaken for a batch sub-command either
+            // (`{action: "batch"}` would otherwise look up the `batch` contract
+            // with action="batch" and reject every other property).
+            let action_hint = if action_alias_used {
+                None
+            } else {
+                arguments.get("action").and_then(Value::as_str)
+            };
             let provided: Vec<String> = arguments.as_object().map_or_else(Vec::new, |object| {
                 object
                     .keys()
@@ -861,8 +890,93 @@ fn string_array_property(description: &str) -> Value {
     })
 }
 
-// Tool definitions are declarative JSON schemas shown verbatim to agents;
-// splitting them further would obscure the contract each caller sees.
+#[cfg(test)]
+pub(crate) fn test_tool_definitions() -> Vec<Value> {
+    tool_definitions()
+}
+
+/// The `write` tool: one flat property bag whose per-op contract is expressed
+/// as JSON-Schema `if`/`then` branches (see `write_schema_branches`), so a
+/// caller can read from `tools/list` which properties each op accepts.
+#[allow(clippy::too_many_lines)]
+fn write_tool_definition() -> Value {
+    tool(
+        "write",
+        "Write operations behind one entry point. `op` selects create|update|delete|batch|index|vocab|plan|session; `action` aliases `op` (`action: \"batch\"` works too, but then the batch sub-command still needs a separate field: batch uses `action` for its subcommand, and the sub-command names `update`/`remove` collide with op names, so `{action: \"update\"}` means op=update). Per-op required properties: create/update/delete need `kind` plus the kind's locator (`topic`/`task`/`scenario`/`name`, or `path`); batch add/finish/update need `task`; index needs nothing; vocab/plan/session need `action`. Pass an explicit `domain` for create/update/delete/index/vocab/plan/session when the server cwd is not inside an enabled domain, otherwise the call fails with a missing_domain error. Each op (and, for `batch`, each action) accepts only its own properties: a property outside that set is rejected with the accepted list, so fix the call in one step. Failure messages echo the received property keys (never values) so a dropped parameter is visible immediately. Knowledge writes stay governed: update requires exactly one mode - `append` for append-only sections (已加载知识 / 决策记录 / Ref 复核记录, appended line by line) or `replace` for regular/custom sections together with `expected_hash` (take it from list's `section_hash`, never the whole-file `file_hash`); an append-only section rejects `replace` and a regular section rejects `append`; `create_section` creates a new second-level section and needs no expected_hash; delete requires an explicit `dry_run` (preview dependents) or `yes` (execute).",
+        &json!({
+            "type": "object",
+            "properties": {
+                "op": { "type": "string", "enum": ["create", "update", "delete", "batch", "index", "vocab", "plan", "session"] },
+                "event_log": string_property("Global: local JSONL event log path, or `off` to disable"),
+                "no_index": { "type": "boolean", "description": "Global: skip index rebuild after write commands" },
+                "kind": string_property(
+                    "create/update/delete only: memory|task|plan|ref; it selects the locator argument (topic for memory, task for task, scenario for plan, name for ref)"
+                ),
+                "action": string_property("aliases `op` for the non-batch ops (create|update|delete|index|vocab|plan|session); batch: add|finish|update|append|list|remove; vocab: list|add|remove|stats|export|import; plan: check|rebind; session: begin|end|list"),
+                "domain": string_property("Target domain; defaults to the domain containing the working directory"),
+                "topic": string_property("memory topic"),
+                "task": string_property("Task name"),
+                "scenario": string_property("Plan scenario"),
+                "name": string_property(
+                    "Reference name for kind=ref only (passed as --ref; other kinds ignore it and use their own locator argument)"
+                ),
+                "section": string_property("Section title (update/delete)"),
+                "replace": { "type": "boolean", "description": "update: replace the section body (requires expected_hash)" },
+                "append": { "type": "boolean", "description": "update: append to an append-only section" },
+                "create_section": { "type": "boolean", "description": "update: create the section when absent" },
+                "expected_hash": string_property("update: section body hash of the section being replaced (take it from list's `section_hash`; it is NOT the whole-file `file_hash`)"),
+                "from_file": string_property("update: read the section body from this path"),
+                "body": string_property("update: section body text, sent via stdin (conflicts with from_file)"),
+                "add_dep": string_array_property("update: dependency declarations to add"),
+                "remove_dep": string_array_property("update: dependency targets to remove"),
+                "purpose": string_array_property("update: purpose text paired with add_dep entries"),
+                "pin": { "type": "boolean", "description": "update: pin added dependencies with @sha256 fingerprints" },
+                "append_knowledge": string_array_property("update task: lines appended to 已加载知识"),
+                "location": string_property("create/update ref: external address"),
+                "check_items": string_array_property("create/update ref: 核验项 entries"),
+                "title": string_property("Document or batch title"),
+                "scope": string_property("Header 适用范围"),
+                "verified_at": string_property("Header 最近核验时间 (YYYY-MM-DD)"),
+                "sources": string_array_property("Header 权威来源 URLs"),
+                "canonical": string_property("Header canonical reference"),
+                "memory_kind": string_property("create memory only: stable_fact|runbook"),
+                "review_source": string_property("create memory only: tasks/<task>/task.md#章节 of the confirmed review candidate; plain text (e.g. session-confirmed code review) is accepted when no task record exists"),
+                "goal": string_property("create task/plan: initial 目标 body"),
+                "risk": string_property("create task only: low|normal|high"),
+                "owner": string_property("create ref only: owner/team"),
+                "with_batch": { "type": "boolean", "description": "create task: also create batch.md and start batch 1" },
+                "with_scripts": { "type": "boolean", "description": "delete task: also delete scripts/<task>/" },
+                "dry_run": { "type": "boolean", "description": "delete: preview dependents (no changes; delete requires this or `yes`)" },
+                "yes": { "type": "boolean", "description": "delete/batch remove: execute (delete without dry_run requires this)" },
+                "force": { "type": "boolean", "description": "delete: override @sha256 dependents; index: rebuild unconditionally" },
+                "vocab_kind": string_property("vocab only: entity|synonym"),
+                "source": string_property("vocab add: provenance note"),
+                "oneway": { "type": "boolean", "description": "vocab add: only the a -> b synonym direction" },
+                "terms": string_array_property("vocab add/remove: one entity term or `a b` for a synonym pair"),
+                "path": string_property("create/update/delete: knowledge file path (memory/<topic>.md, tasks/<task>/task.md, plans/<scenario>/plan.md, reference/<name>.md); derives the locator when topic/task/scenario/name is absent. vocab export/import: target file path"),
+                "batch": { "type": "integer", "description": "batch: batch number" },
+                "step": string_property("batch: step name or number"),
+                "started": string_property("batch add: start time (default now)"),
+                "ended": string_property("batch finish: end time (default now)"),
+                "result": string_property("batch finish/update: 推进结果"),
+                "note": string_property("batch append: record line"),
+                "request_id": string_property(
+                    "batch append: route request id used in the record; a short prefix (at least 4 hex chars, with or without route_) resolves to the full id that gets recorded"
+                ),
+                "outcome": { "type": "string", "enum": ["used", "background", "rejected", "needs-ref", "blocked"] },
+                "dep": string_property("plan rebind: dependency selector (target or 1-based index)"),
+                "to": string_property("plan rebind: new dependency target"),
+                "reason": string_property("plan rebind: change reason"),
+                "session": string_property("session end: session id")
+            },
+            "required": ["op"],
+            "allOf": mcp_write_contract::write_schema_branches()
+        }),
+    )
+}
+
+// Tool definitions are declarative JSON schemas shown verbatim to agents; the
+// long `write` schema lives in `write_tool_definition`.
 #[allow(clippy::too_many_lines)]
 fn tool_definitions() -> Vec<Value> {
     vec![
@@ -952,7 +1066,9 @@ fn tool_definitions() -> Vec<Value> {
             &json!({
                 "type": "object",
                 "properties": {
-                    "request_id": string_property("request_id printed by the route invocation"),
+                    "request_id": string_property(
+                        "request_id printed by the route invocation, e.g. route_261231161012_a1b2c3; any unambiguous prefix of at least 4 chars is accepted, with or without the route_ prefix"
+                    ),
                     "outcome": { "type": "string", "enum": ["used", "background", "rejected", "needs-ref", "blocked"] },
                     "chunk": string_array_property(
                         "chunk_id, bare rank, or l1:N / l2:N / ref:N; omit it when the route returned no candidates"
@@ -1019,76 +1135,7 @@ fn tool_definitions() -> Vec<Value> {
                 }
             }),
         ),
-        tool(
-            "write",
-            "Write operations behind one entry point. `op` selects create|update|delete|batch|index|vocab|plan|session; `action` aliases `op` for the non-batch ops (batch uses `action` for its subcommand). Per-op required properties: create/update/delete need `kind` plus the kind's locator (`topic`/`task`/`scenario`/`name`, or `path`); batch add/finish/update need `task`; index needs nothing; vocab/plan/session need `action`. Pass an explicit `domain` for create/update/delete/index/vocab/plan/session when the server cwd is not inside an enabled domain, otherwise the call fails with a missing_domain error. Each op (and, for `batch`, each action) accepts only its own properties: a property outside that set is rejected with the accepted list, so fix the call in one step. Failure messages echo the received property keys (never values) so a dropped parameter is visible immediately. Knowledge writes stay governed: update replace requires expected_hash (take it from list's `section_hash`, never the whole-file `file_hash`; an append-only section rejects `append` and must use replace); delete requires an explicit `dry_run` (preview dependents) or `yes` (execute).",
-            &json!({
-                "type": "object",
-                "properties": {
-                    "op": { "type": "string", "enum": ["create", "update", "delete", "batch", "index", "vocab", "plan", "session"] },
-                    "event_log": string_property("Global: local JSONL event log path, or `off` to disable"),
-                    "no_index": { "type": "boolean", "description": "Global: skip index rebuild after write commands" },
-                    "kind": string_property(
-                        "create/update/delete only: memory|task|plan|ref; it selects the locator argument (topic for memory, task for task, scenario for plan, name for ref)"
-                    ),
-                    "action": string_property("aliases `op` for the non-batch ops (create|update|delete|index|vocab|plan|session); batch: add|finish|update|append|list|remove; vocab: list|add|remove|stats|export|import; plan: check|rebind; session: begin|end|list"),
-                    "domain": string_property("Target domain; defaults to the domain containing the working directory"),
-                    "topic": string_property("memory topic"),
-                    "task": string_property("Task name"),
-                    "scenario": string_property("Plan scenario"),
-                    "name": string_property(
-                        "Reference name for kind=ref only (passed as --ref; other kinds ignore it and use their own locator argument)"
-                    ),
-                    "section": string_property("Section title (update/delete)"),
-                    "replace": { "type": "boolean", "description": "update: replace the section body (requires expected_hash)" },
-                    "append": { "type": "boolean", "description": "update: append to an append-only section" },
-                    "create_section": { "type": "boolean", "description": "update: create the section when absent" },
-                    "expected_hash": string_property("update: section body hash of the section being replaced (take it from list's `section_hash`; it is NOT the whole-file `file_hash`)"),
-                    "from_file": string_property("update: read the section body from this path"),
-                    "body": string_property("update: section body text, sent via stdin (conflicts with from_file)"),
-                    "add_dep": string_array_property("update: dependency declarations to add"),
-                    "remove_dep": string_array_property("update: dependency targets to remove"),
-                    "purpose": string_array_property("update: purpose text paired with add_dep entries"),
-                    "pin": { "type": "boolean", "description": "update: pin added dependencies with @sha256 fingerprints" },
-                    "append_knowledge": string_array_property("update task: lines appended to 已加载知识"),
-                    "location": string_property("create/update ref: external address"),
-                    "check_items": string_array_property("create/update ref: 核验项 entries"),
-                    "title": string_property("Document or batch title"),
-                    "scope": string_property("Header 适用范围"),
-                    "verified_at": string_property("Header 最近核验时间 (YYYY-MM-DD)"),
-                    "sources": string_array_property("Header 权威来源 URLs"),
-                    "canonical": string_property("Header canonical reference"),
-                    "memory_kind": string_property("create memory only: stable_fact|runbook"),
-                    "review_source": string_property("create memory only: tasks/<task>/task.md#章节 of the confirmed review candidate; plain text (e.g. session-confirmed code review) is accepted when no task record exists"),
-                    "goal": string_property("create task/plan: initial 目标 body"),
-                    "risk": string_property("create task only: low|normal|high"),
-                    "owner": string_property("create ref only: owner/team"),
-                    "with_batch": { "type": "boolean", "description": "create task: also create batch.md and start batch 1" },
-                    "with_scripts": { "type": "boolean", "description": "delete task: also delete scripts/<task>/" },
-                    "dry_run": { "type": "boolean", "description": "delete: preview dependents (no changes; delete requires this or `yes`)" },
-                    "yes": { "type": "boolean", "description": "delete/batch remove: execute (delete without dry_run requires this)" },
-                    "force": { "type": "boolean", "description": "delete: override @sha256 dependents; index: rebuild unconditionally" },
-                    "vocab_kind": string_property("vocab only: entity|synonym"),
-                    "source": string_property("vocab add: provenance note"),
-                    "oneway": { "type": "boolean", "description": "vocab add: only the a -> b synonym direction" },
-                    "terms": string_array_property("vocab add/remove: one entity term or `a b` for a synonym pair"),
-                    "path": string_property("create/update/delete: knowledge file path (memory/<topic>.md, tasks/<task>/task.md, plans/<scenario>/plan.md, reference/<name>.md); derives the locator when topic/task/scenario/name is absent. vocab export/import: target file path"),
-                    "batch": { "type": "integer", "description": "batch: batch number" },
-                    "step": string_property("batch: step name or number"),
-                    "started": string_property("batch add: start time (default now)"),
-                    "ended": string_property("batch finish: end time (default now)"),
-                    "result": string_property("batch finish/update: 推进结果"),
-                    "note": string_property("batch append: record line"),
-                    "request_id": string_property("batch append: route request id used in the record"),
-                    "outcome": { "type": "string", "enum": ["used", "background", "rejected", "needs-ref", "blocked"] },
-                    "dep": string_property("plan rebind: dependency selector (target or 1-based index)"),
-                    "to": string_property("plan rebind: new dependency target"),
-                    "reason": string_property("plan rebind: change reason"),
-                    "session": string_property("session end: session id")
-                },
-                "required": ["op"]
-            }),
-        ),
+        write_tool_definition(),
     ]
 }
 
@@ -1111,6 +1158,24 @@ mod tests {
         assert!(summary.contains("request_id=route_abc"));
         assert!(summary.contains("l1_context=2"));
         assert!(summary.contains("dependencies=1"));
+    }
+
+    #[test]
+    fn content_summary_shows_the_request_id_verbatim() {
+        let payload = json!({
+            "request_id": "route_261231161012_a1b2c3",
+            "l1_context": [],
+            "l2_context": [],
+            "refs": [],
+            "dependencies": [],
+            "batches": [],
+            "notes": []
+        });
+        let summary = content_summary("route", &payload);
+        assert!(
+            summary.contains("request_id=route_261231161012_a1b2c3,"),
+            "{summary}"
+        );
     }
 
     #[test]
@@ -1269,5 +1334,39 @@ mod tests {
         let (args, _) = build_args("write", &arguments).unwrap();
         let position = args.iter().position(|arg| arg == "--ref").unwrap();
         assert_eq!(args[position + 1], "my-ref");
+    }
+
+    #[test]
+    fn write_accepts_action_batch_as_op_alias() {
+        // `action` doubles as the op alias for the non-batch ops and for the
+        // literal `batch`; the batch sub-command then still needs action, so
+        // this is the shape a caller lands on after one retry round.
+        let (args, _) = build_args("write", &json!({ "action": "batch" })).unwrap();
+        assert_eq!(args[0], "batch");
+        // The alias is spent as the op, so the property contract is not
+        // consulted for a batch sub-command and `batch` is not flagged as an
+        // unexpected property.
+        assert!(!args.contains(&"action".to_owned()));
+        // `action: "update"` stays op=update (it collides with the batch
+        // sub-command name), never op=batch.
+        let (args, _) = build_args(
+            "write",
+            &json!({
+                "action": "update", "kind": "memory", "topic": "a", "domain": "demo"
+            }),
+        )
+        .unwrap();
+        assert_eq!(args[0], "update");
+        assert_eq!(args[1], "memory");
+        assert!(!args.contains(&"batch".to_owned()));
+    }
+
+    #[test]
+    fn write_missing_op_points_batch_subcommand_at_op_batch() {
+        let message = write_missing_op_message(&json!({ "action": "append", "task": "t" }));
+        assert!(message.contains("op: \"batch\""), "{message}");
+        let plain = write_missing_op_message(&json!({ "topic": "a" }));
+        assert!(plain.contains("write requires `op`"), "{plain}");
+        assert!(plain.contains("topic"), "{plain}");
     }
 }

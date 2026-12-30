@@ -10,17 +10,43 @@ use anyhow::{Context, Result};
 use fs2::FileExt;
 use policy_kernel::rank::rank_of;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::{
     cli::{Cli, FeedbackOutcome},
     config::EVENT_LOG_PATH,
     manifest::{Manifest, manifest_fingerprint},
     search::SearchResult,
-    util::{elapsed_millis, epoch_millis},
+    util::{compact_timestamp, elapsed_millis, epoch_millis},
 };
 
 pub(crate) static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Shortest id prefix accepted when resolving a route request id.
+pub(crate) const MIN_REQUEST_ID_PREFIX: usize = 4;
+
+/// Hex digits of the per-second suffix in a route request id.
+const REQUEST_ID_SUFFIX_HEX: usize = 6;
+
+/// Build a route request id of the form `route_<yyMMddHHmmss>_<6 hex>`.
+///
+/// The UTC second makes the id sortable and self-describing (a reader sees
+/// when the route ran); the suffix disambiguates several routes in the same
+/// second (`epoch_millis ^ pid` plus a per-process counter).
+pub(crate) fn new_request_id() -> String {
+    let epoch_millis = epoch_millis();
+    let seconds = epoch_millis / 1000;
+    let sequence = REQUEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let mixed = epoch_millis
+        ^ (u64::from(std::process::id()) << 16)
+        ^ sequence.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mask = (1u64 << (REQUEST_ID_SUFFIX_HEX * 4)) - 1;
+    format!(
+        "route_{}_{:0width$x}",
+        compact_timestamp(seconds),
+        mixed & mask,
+        width = REQUEST_ID_SUFFIX_HEX
+    )
+}
 
 /// Rewrite the event log, keeping only well-formed JSON lines.
 ///
@@ -269,29 +295,95 @@ impl EventLog {
         unlock_result
     }
 
+    /// Resolve a route request id.
+    ///
+    /// Accepts the full `route_<yyMMddHHmmss>_<6 hex>` id, an unambiguous
+    /// prefix of its tail (`route_261231`, `261231`), or a legacy
+    /// `route_<64 hex>` sha256 id. Matching only looks at `route_invoked`
+    /// events. An ambiguous prefix fails with the list of matching ids rather
+    /// than guessing; a prefix shorter than `MIN_REQUEST_ID_PREFIX` chars is
+    /// rejected as not-found-with-hint.
     pub(crate) fn route_event(&self, request_id: &str) -> Result<RouteInvocationEvent> {
         let raw = fs::read_to_string(&self.path)
             .with_context(|| format!("read event log {}", self.path.display()))?;
+        let mut exact: Option<RouteInvocationEvent> = None;
+        let mut prefixed: Vec<RouteInvocationEvent> = Vec::new();
+        let needle = request_id.trim();
+        // An id is `route_<tail>`; a prefix may be given with or without the
+        // `route_` prefix, so match the needle against the tail. A bare
+        // `route_` (no tail) is not a usable prefix.
+        let tail_needle = needle
+            .strip_prefix("route_")
+            .unwrap_or(needle)
+            .trim()
+            .to_ascii_lowercase();
         for line in raw.lines().rev().filter(|line| !line.trim().is_empty()) {
             let value: serde_json::Value = serde_json::from_str(line)
                 .with_context(|| format!("parse event log {}", self.path.display()))?;
-            if value.get("event_type").and_then(serde_json::Value::as_str) == Some("route_invoked")
-                && value.get("request_id").and_then(serde_json::Value::as_str) == Some(request_id)
+            if value.get("event_type").and_then(serde_json::Value::as_str) != Some("route_invoked")
             {
-                return serde_json::from_value(value).context("parse route invocation event");
+                continue;
+            }
+            let Some(candidate_id) = value.get("request_id").and_then(serde_json::Value::as_str)
+            else {
+                continue;
+            };
+            if candidate_id == needle && exact.is_none() {
+                exact =
+                    Some(serde_json::from_value(value).context("parse route invocation event")?);
+                continue;
+            }
+            // Match the prefix against the id tail so both `route_26123116`
+            // and `26123116` resolve; the tail is compared case-insensitively.
+            if let Some(tail) = candidate_id.strip_prefix("route_")
+                && tail_needle.len() >= MIN_REQUEST_ID_PREFIX
+                && tail.to_ascii_lowercase().starts_with(&tail_needle)
+            {
+                prefixed
+                    .push(serde_json::from_value(value).context("parse route invocation event")?);
             }
         }
-        Err(crate::error::fail(
-            "route_request_not_found",
-            format!(
-                "route request `{request_id}` was not found in {}",
-                self.path.display()
-            ),
-        )
-        .with_fix_hint(
-            "use the request_id printed by the route invocation that produced the candidates",
-        )
-        .into())
+        if let Some(event) = exact {
+            return Ok(event);
+        }
+        // A prefix search walks the whole log newest-first; the last recorded
+        // match wins, consistent with the exact path scanning in reverse.
+        match prefixed.len() {
+            1 => Ok(prefixed.remove(0)),
+            0 => Err(crate::error::fail(
+                "route_request_not_found",
+                format!(
+                    "route request `{request_id}` was not found in {}",
+                    self.path.display()
+                ),
+            )
+            .with_fix_hint(format!(
+                "use the request_id printed by the route invocation that produced the candidates; \
+                 a prefix of at least {MIN_REQUEST_ID_PREFIX} chars resolves unambiguously \
+                 (e.g. `route_261231` or `261231`)"
+            ))
+            .into()),
+            _ => {
+                let mut ids = prefixed
+                    .iter()
+                    .map(|event| event.request_id.clone())
+                    .collect::<Vec<_>>();
+                ids.sort();
+                ids.dedup();
+                Err(crate::error::fail(
+                    "route_request_id_ambiguous",
+                    format!(
+                        "route request `{request_id}` matches {} recorded routes: {}",
+                        ids.len(),
+                        ids.join(", ")
+                    ),
+                )
+                .with_fix_hint(
+                    "pass a longer prefix or the full request_id printed by the route invocation",
+                )
+                .into())
+            }
+        }
     }
 }
 
@@ -328,15 +420,6 @@ pub(crate) fn event_candidates(results: &[SearchResult]) -> Vec<EventCandidate> 
             kind: result.kind.clone(),
         })
         .collect()
-}
-
-pub(crate) fn new_request_id() -> String {
-    let sequence = REQUEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let mut hasher = Sha256::new();
-    hasher.update(epoch_millis().to_le_bytes());
-    hasher.update(std::process::id().to_le_bytes());
-    hasher.update(sequence.to_le_bytes());
-    format!("route_{:x}", hasher.finalize())
 }
 
 #[cfg(test)]
@@ -443,5 +526,124 @@ mod tests {
         assert!(!serialized.contains("private.md"));
         assert!(!serialized.contains("sensitive source text"));
         assert!(!serialized.contains("secret-entity"));
+    }
+
+    fn route_event_fixture(request_id: &str) -> RouteInvocationEvent {
+        RouteInvocationEvent {
+            schema_version: 1,
+            event_type: "route_invoked".to_owned(),
+            timestamp_epoch_millis: 0,
+            request_id: request_id.to_owned(),
+            task_id: None,
+            domain: "demo".to_owned(),
+            intent_fingerprint: None,
+            risk: "normal".to_owned(),
+            scopes: Vec::new(),
+            duration_millis: 0,
+            index_fingerprint: "sha256:test".to_owned(),
+            l1_context: Vec::new(),
+            l2_context: Vec::new(),
+            refs: Vec::new(),
+        }
+    }
+
+    fn log_with(ids: &[&str]) -> (TempDir, EventLog) {
+        let temp = TempDir::new().unwrap();
+        let event_log = EventLog {
+            path: temp.path().join("events.jsonl"),
+        };
+        for id in ids {
+            event_log.append(&route_event_fixture(id)).unwrap();
+        }
+        (temp, event_log)
+    }
+
+    #[test]
+    fn route_event_resolves_full_id_prefix_and_bare_tail() {
+        let (_temp, event_log) = log_with(&["route_261231161012_a1b2c3"]);
+        let full = event_log.route_event("route_261231161012_a1b2c3").unwrap();
+        assert_eq!(full.request_id, "route_261231161012_a1b2c3");
+        for needle in [
+            "route_261231161012_a1b2c3",
+            "route_261231161012",
+            "route_261231",
+            "261231",
+            "261231161012_A1B2C3",
+        ] {
+            let resolved = event_log.route_event(needle).unwrap();
+            assert_eq!(resolved.request_id, "route_261231161012_a1b2c3", "{needle}");
+        }
+    }
+
+    #[test]
+    fn legacy_sha256_id_prefix_still_resolves() {
+        let (_temp, event_log) = log_with(&["route_3f9a2b1c4d5e6f00"]);
+        for needle in ["route_3f9a2b1c4d5e", "route_3f9a", "3f9a", "3F9A"] {
+            let resolved = event_log.route_event(needle).unwrap();
+            assert_eq!(resolved.request_id, "route_3f9a2b1c4d5e6f00", "{needle}");
+        }
+    }
+
+    #[test]
+    fn route_event_rejects_ambiguous_prefix_listing_matches() {
+        let (_temp, event_log) = log_with(&["route_3f9a0000aaaa", "route_3f9a1111bbbb"]);
+        let error = event_log.route_event("route_3f9a").unwrap_err();
+        let payload = crate::error::payload_of(&error).unwrap();
+        assert_eq!(payload.code, "route_request_id_ambiguous");
+        assert!(
+            payload.message.contains("route_3f9a0000aaaa"),
+            "{payload:?}"
+        );
+        assert!(
+            payload.message.contains("route_3f9a1111bbbb"),
+            "{payload:?}"
+        );
+        assert!(payload.fix_hint.is_some());
+        // A longer prefix disambiguates again.
+        let resolved = event_log.route_event("3f9a1111").unwrap();
+        assert_eq!(resolved.request_id, "route_3f9a1111bbbb");
+    }
+
+    #[test]
+    fn route_event_hint_and_not_found_for_unknown_or_too_short_prefix() {
+        let (_temp, event_log) = log_with(&["route_3f9a2b1c4d5e"]);
+        for needle in ["route_deadbeef", "3f9", ""] {
+            let error = event_log.route_event(needle).unwrap_err();
+            let payload = crate::error::payload_of(&error).unwrap();
+            assert_eq!(payload.code, "route_request_not_found", "{needle}");
+            assert!(
+                payload
+                    .fix_hint
+                    .as_deref()
+                    .is_some_and(|hint| hint.contains("prefix")),
+                "{needle}: {payload:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn new_request_id_carries_a_utc_second_and_six_hex_suffix() {
+        let id = new_request_id();
+        let (prefix, tail) = id.split_once('_').unwrap();
+        assert_eq!(prefix, "route");
+        let (stamp, suffix) = tail.split_once('_').unwrap();
+        assert_eq!(stamp.len(), 12, "{id}");
+        assert!(stamp.bytes().all(|byte| byte.is_ascii_digit()), "{id}");
+        assert_eq!(suffix.len(), 6, "{id}");
+        assert!(suffix.bytes().all(|byte| byte.is_ascii_hexdigit()), "{id}");
+        assert_eq!(id.len(), 6 + 12 + 1 + 6);
+        // Two consecutive ids in the same second still differ.
+        assert_ne!(id, new_request_id());
+    }
+
+    #[test]
+    fn new_request_id_is_sortable_by_time() {
+        let earlier = new_request_id();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let later = new_request_id();
+        assert!(
+            earlier.split('_').nth(1) < later.split('_').nth(1),
+            "{earlier} {later}"
+        );
     }
 }

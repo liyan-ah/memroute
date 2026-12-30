@@ -52,13 +52,12 @@ mod tests {
 
     #[test]
     fn cjk_ngrams_match_tokenizer_profile_on_representative_inputs() {
-        // Sorted, deduplicated windows for sizes 2..=4.
+        // Sorted, deduplicated windows for sizes 2..=3 (NGRAM_MAX is 3).
         assert_eq!(
             cjk_ngrams("abcd", NGRAM_MIN, NGRAM_MAX),
             vec![
                 "ab".to_owned(),
                 "abc".to_owned(),
-                "abcd".to_owned(),
                 "bc".to_owned(),
                 "bcd".to_owned(),
                 "cd".to_owned(),
@@ -67,7 +66,7 @@ mod tests {
         // Repeated input collapses into the same distinct set.
         assert_eq!(
             cjk_ngrams("aaaa", NGRAM_MIN, NGRAM_MAX),
-            vec!["aa".to_owned(), "aaa".to_owned(), "aaaa".to_owned()]
+            vec!["aa".to_owned(), "aaa".to_owned()]
         );
         assert_eq!(
             cjk_ngrams("abc", NGRAM_MIN, NGRAM_MAX),

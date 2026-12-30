@@ -19,7 +19,8 @@ use walkdir::WalkDir;
 
 use crate::{
     config::{Config, enabled_domains},
-    util::file_hash,
+    manifest::SourceEntry,
+    util::content_hash,
 };
 
 /// Compiled allow/deny pattern set for one domain.
@@ -201,11 +202,35 @@ pub(crate) fn collect_sources(root: &Path, config: &Config) -> Result<Vec<PathBu
     Ok(sources)
 }
 
-pub(crate) fn source_hashes(root: &Path, sources: &[PathBuf]) -> Result<BTreeMap<String, String>> {
+/// Whole-file hash and size of every source, keyed by workspace-relative path.
+///
+/// The section map is not filled here (it needs the chunks); `SourceEntry`
+/// entries built by `source_entries` carry it.
+pub(crate) fn source_hashes(
+    root: &Path,
+    sources: &[PathBuf],
+) -> Result<BTreeMap<String, SourceEntry>> {
     sources
         .iter()
-        .map(|path| Ok((relative_path(root, path)?, file_hash(path)?)))
+        .map(|path| {
+            let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
+            let entry = SourceEntry {
+                sha256: content_hash(&String::from_utf8_lossy(&bytes)),
+                bytes: bytes.len() as u64,
+                sections: BTreeMap::new(),
+            };
+            Ok((relative_path(root, path)?, entry))
+        })
         .collect()
+}
+
+/// Section body hashes of one parsed file, keyed by chunk heading path.
+pub(crate) fn section_hashes(chunks: &[Chunk]) -> BTreeMap<String, String> {
+    let mut sections = BTreeMap::new();
+    for chunk in chunks {
+        sections.insert(chunk.heading_path.clone(), content_hash(&chunk.body));
+    }
+    sections
 }
 
 pub(crate) fn parse_source(domain: &str, relative_path: &str, path: &Path) -> Result<Vec<Chunk>> {

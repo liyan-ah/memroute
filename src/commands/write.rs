@@ -567,7 +567,13 @@ fn apply_section_update(
             let body = body.context("--create-section requires --from-file <path> or --stdin")?;
             add_new_section(content, section, &body)?
         }
-        _ => bail!("--section requires one of --replace, --append or --create-section"),
+        _ => bail!(
+            "--section requires one of --replace, --append or --create-section. \
+             Append-only sections (已加载知识, 决策记录, Ref 复核记录) take --append; \
+             a regular or custom section takes --replace together with --expected-hash \
+             (the section body hash from `memroute list --domain <ws> '<path>#<section>' --json`); \
+             --create-section adds a new second-level section without a hash"
+        ),
     };
     verify_only_section_changed(content, &updated, section)?;
     *content = updated;
@@ -1088,6 +1094,39 @@ mod tests {
         let mutated = DOC.replace("## 事实\n\nx", "## 事实\n\ny");
         let error = verify_only_section_changed(DOC, &mutated, "子现象").unwrap_err();
         assert!(error.to_string().contains("事实"));
+    }
+
+    #[test]
+    fn section_update_without_mode_names_both_paths() {
+        // Both the append-only path (`已加载知识` → --append) and the regular
+        // path (自定义 → --replace + --expected-hash) must be spelled out, with
+        // the --create-section escape hatch, so a single retry can succeed.
+        let args = SectionUpdateArgs {
+            section: Some("已加载知识".to_owned()),
+            ..SectionUpdateArgs::default()
+        };
+        // `已加载知识` is a task (append-only) section; `事实` is fixed but
+        // replace-only on a memory file.
+        let mut content = DOC.to_owned();
+        let error = apply_section_update(KnowledgeKind::Task, &mut content, &args).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("--append"), "{message}");
+        assert!(message.contains("--replace"), "{message}");
+        assert!(message.contains("--expected-hash"), "{message}");
+        assert!(message.contains("--create-section"), "{message}");
+        // A regular (non-append-only) section failure names the same paths.
+        let args = SectionUpdateArgs {
+            section: Some("事实".to_owned()),
+            ..SectionUpdateArgs::default()
+        };
+        let error =
+            apply_section_update(KnowledgeKind::MemoryStableFact, &mut DOC.to_owned(), &args)
+                .unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("--replace") && message.contains("--expected-hash"),
+            "{message}"
+        );
     }
 
     #[test]

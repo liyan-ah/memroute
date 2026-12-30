@@ -7,7 +7,7 @@
 /// Minimum n-gram length used by the CJK tokenizer and query expansion.
 pub const NGRAM_MIN: usize = 2;
 /// Maximum n-gram length used by the CJK tokenizer and query expansion.
-pub const NGRAM_MAX: usize = 4;
+pub const NGRAM_MAX: usize = 3;
 /// Whether n-grams are prefix-padded. `memroute` never pads.
 pub const NGRAM_PREFIX_PAD: bool = false;
 

@@ -42,27 +42,40 @@ pub(crate) fn feedback_command(
             "pass `--request-id <id>` from the route output, or use `--session <id>` to close out a whole session",
         )
     })?;
-    let route_event = event_log.route_event(request_id)?;
     let mut chunk_ids = args.chunk;
     if let Some(path) = args.chunk_ids_file {
         chunk_ids.extend(read_chunk_ids_file(&path)?);
     }
-    let chunk_ids = resolve_chunk_values(&route_event, &chunk_ids)?;
-    let accepted_chunk_ids = validate_feedback_chunks(&route_event, args.outcome, chunk_ids)?;
+    let output = record_feedback(event_log, request_id, args.outcome, &chunk_ids)?;
+    print_output(&output)
+}
+
+/// Resolve the request id (short prefix or full), validate the chunks and
+/// append the feedback event. Returns the output payload, which echoes the
+/// resolved full id — a prefix is only an input convenience.
+pub(crate) fn record_feedback(
+    event_log: &EventLog,
+    request_id: &str,
+    outcome: FeedbackOutcome,
+    chunk_ids: &[String],
+) -> Result<FeedbackOutput> {
+    let route_event = event_log.route_event(request_id)?;
+    let resolved_request_id = route_event.request_id.clone();
+    let chunk_ids = resolve_chunk_values(&route_event, chunk_ids)?;
+    let accepted_chunk_ids = validate_feedback_chunks(&route_event, outcome, chunk_ids)?;
     event_log.append(&FeedbackEvent {
         schema_version: 1,
         event_type: "route_feedback".to_owned(),
         timestamp_epoch_millis: epoch_millis(),
-        request_id: request_id.to_owned(),
-        outcome: args.outcome,
+        request_id: resolved_request_id.clone(),
+        outcome,
         chunk_ids: accepted_chunk_ids.clone(),
     })?;
-    let output = FeedbackOutput {
-        request_id: request_id.to_owned(),
-        outcome: args.outcome,
+    Ok(FeedbackOutput {
+        request_id: resolved_request_id,
+        outcome,
         accepted_chunk_ids,
-    };
-    print_output(&output)
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -648,5 +661,58 @@ mod tests {
         assert_eq!(edit_distance("chunk_one", "chunk_onf"), 1);
         assert_eq!(edit_distance("chunk_one", "chunk"), 4);
         assert_eq!(edit_distance("kitten", "sitting"), 3);
+    }
+
+    #[test]
+    fn feedback_echoes_the_resolved_full_request_id_for_a_prefix() {
+        let temp = TempDir::new().unwrap();
+        let event_log = EventLog {
+            path: temp.path().join("events.jsonl"),
+        };
+        let full_id = "route_3f9a2b1c4d5e6f70";
+        event_log
+            .append(&RouteInvocationEvent {
+                schema_version: 1,
+                event_type: "route_invoked".to_owned(),
+                timestamp_epoch_millis: 1,
+                request_id: full_id.to_owned(),
+                task_id: None,
+                domain: "demo".to_owned(),
+                intent_fingerprint: None,
+                risk: "normal".to_owned(),
+                scopes: vec!["demo".to_owned()],
+                duration_millis: 1,
+                index_fingerprint: "sha256:index".to_owned(),
+                l1_context: vec![],
+                l2_context: vec![EventCandidate {
+                    chunk_id: "chunk_l2".to_owned(),
+                    rank: 1,
+                    kind: KIND_STABLE_FACT.to_owned(),
+                }],
+                refs: vec![],
+            })
+            .unwrap();
+        // Callers pass the short display id (or a bare hex prefix).
+        for needle in ["route_3f9a2b1c4d5e", "3f9a"] {
+            let output = record_feedback(
+                &event_log,
+                needle,
+                FeedbackOutcome::Used,
+                &["chunk_l2".to_owned()],
+            )
+            .unwrap();
+            assert_eq!(output.request_id, full_id, "{needle}");
+            let recorded = parse_event_log(&event_log.path).unwrap();
+            let last = recorded
+                .events
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    LoggedEvent::RouteFeedback(feedback) => Some(feedback),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(last.request_id, full_id, "{needle}");
+        }
     }
 }

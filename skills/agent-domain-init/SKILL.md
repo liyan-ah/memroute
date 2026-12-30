@@ -159,7 +159,7 @@ MemRoute 默认在 `<workspace-root>/.memroute/events.jsonl` 追加本地 JSONL 
 
 事件仅记录命令、耗时、索引指纹、domain/scope、风险、候选 `chunk_id`、排名/类型，以及哈希化的 `task-id`/intent。不得记录任务摘要、查询、实体、环境值、路径、标题、正文、URL 或任何敏感数据。
 
-`route` 默认返回 `request_id` 和每个候选的 `chunk_id`（字段分 `l1_context` / `l2_context` / `refs`）。Agent 或调用方仅在实际阅读并判断候选后，通过 `memroute feedback` 更新使用记录，并使用**同一 domain 根目录和同一事件日志**回填。ID 必须从该次 route 输出的 `l1_context` / `l2_context` / `refs` 原样取得，不得引用其他 route、重建后的检索结果或自行推导的 ID。相同 `request_id`、相同 outcome 的多个候选优先合并为一条命令并重复 `--chunk`，避免 `&&` 链中前一条失败阻断后续记录；回填后检查 JSON 输出：
+`route` 默认返回 `request_id`（形如 `route_<yyMMddHHmmss>_<6 hex>`，UTC 秒级时间 + 后缀，如 `route_261231161012_a1b2c3`，事件日志里持久化的就是它）和每个候选的 `chunk_id`（字段分 `l1_context` / `l2_context` / `refs`）。`feedback --request-id` 与 `batch append --request-id` 都接受任意**唯一前缀**（至少 4 个字符，带不带 `route_` 均可，类似 git 短 hash）；输出与写入事件里回显的始终是解析后的全值，前缀匹配到多条 route 时报 `route_request_id_ambiguous` 并列出候选 id。Agent 或调用方仅在实际阅读并判断候选后，通过 `memroute feedback` 更新使用记录，并使用**同一 domain 根目录和同一事件日志**回填。ID 必须从该次 route 输出的 `l1_context` / `l2_context` / `refs` 原样取得，不得引用其他 route、重建后的检索结果或自行推导的 ID。相同 `request_id`、相同 outcome 的多个候选优先合并为一条命令并重复 `--chunk`，避免 `&&` 链中前一条失败阻断后续记录；回填后检查 JSON 输出：
 
 ```bash
 memroute --root <workspace-root> feedback --request-id <request-id> --chunk <chunk-id-1> --chunk <chunk-id-2> --outcome used --json

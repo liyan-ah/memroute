@@ -11,10 +11,11 @@ use serde::Serialize;
 
 use crate::{
     cli::StatusArgs,
+    commands::index::same_sources,
     config::{Config, enabled_domains},
     events::{EventLog, emit_command_invocation},
-    manifest::{INDEX_VERSION, Manifest, manifest_fingerprint, read_manifest},
-    search::open_index,
+    manifest::{INDEX_VERSION, Manifest, SourceEntry, manifest_fingerprint, read_manifest},
+    search::{open_index, schema_fingerprint},
     source::{collect_sources, source_hashes},
     util::{
         VERSION, build_time, datetime_from_epoch, git_dirty, git_sha, print_output,
@@ -146,13 +147,15 @@ fn index_status(
     config: &Config,
     manifest: &Manifest,
     vocab: &Vocab,
-    source_hashes: &BTreeMap<String, String>,
+    source_hashes: &BTreeMap<String, SourceEntry>,
     root: &Path,
 ) -> IndexStatus {
     let index_dir = root.join(&config.index_dir);
     let dictionaries = vocab.fingerprint();
+    let schema = schema_fingerprint();
     let current = manifest.index_version == INDEX_VERSION
-        && manifest.sources == *source_hashes
+        && manifest.schema.as_deref() == Some(schema.as_str())
+        && same_sources(&manifest.sources, source_hashes)
         && manifest.dictionaries.as_ref() == Some(&dictionaries)
         && index_dir.join("meta.json").is_file()
         && !root.join(".memroute/index.building").exists();

@@ -1,11 +1,9 @@
 use std::{
-    fs,
-    path::Path,
     sync::atomic::AtomicBool,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -66,13 +64,6 @@ pub(crate) fn print_output<T: Serialize>(value: &T) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn file_hash(path: &Path) -> Result<String> {
-    let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    Ok(format!("{:x}", hasher.finalize()))
-}
-
 /// Content fingerprint of a knowledge section body (sha256, prefixed).
 pub(crate) fn content_hash(body: &str) -> String {
     let mut hasher = Sha256::new();
@@ -92,6 +83,23 @@ pub(crate) fn date_from_epoch(epoch_secs: u64) -> String {
     let days = i64::try_from(epoch_secs / 86_400).unwrap_or(i64::MAX);
     let (year, month, day) = civil_from_days(days);
     format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Compact UTC stamp `yyMMddHHmmss` for an epoch timestamp in seconds.
+///
+/// Used inside request ids (`route_261231161012_a1b2c3`) so the id is sortable
+/// and tells the reader when the route happened without any lookup.
+pub(crate) fn compact_timestamp(epoch_secs: u64) -> String {
+    let (year, month, day) =
+        civil_from_days(i64::try_from(epoch_secs / 86_400).unwrap_or(i64::MAX));
+    let seconds = epoch_secs % 86_400;
+    format!(
+        "{:02}{month:02}{day:02}{:02}{:02}{:02}",
+        year % 100,
+        seconds / 3600,
+        (seconds % 3600) / 60,
+        seconds % 60
+    )
 }
 
 /// Local `YYYY-MM-DD HH:MM` for an epoch timestamp in seconds (UTC).
@@ -182,6 +190,8 @@ mod tests {
         assert_eq!(datetime_from_epoch(0), "1970-01-01 00:00");
         assert_eq!(date_from_epoch(1_700_000_000), "2023-11-14");
         assert_eq!(datetime_from_epoch(1_700_000_000), "2023-11-14 22:13");
+        assert_eq!(compact_timestamp(1_700_000_000), "231114221320");
+        assert_eq!(compact_timestamp(0), "700101000000");
     }
 
     #[test]

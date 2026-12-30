@@ -50,6 +50,10 @@ Shortest path that keeps MCP calls valid and cheap. MCP is the intended entry po
 
 **Canonical order.** `route` with the task's own nouns (keep its `request_id`) -> targeted `list` only for what `route` could not resolve -> `write` per change -> `feedback` with that `request_id` and an outcome. Every route whose candidates were judged must be closed by `feedback`, including "the knowledge base did not cover it" (`needs-ref`); a route with zero candidates still needs a feedback record.
 
+**Request ids.** `route` prints `request_id` as `route_<yyMMddHHmmss>_<6 hex>` (UTC second + suffix, e.g. `route_261231161012_a1b2c3`); the same string is the persisted value. `feedback` and `batch append` accept any unambiguous prefix of at least 4 chars, with or without the `route_` prefix (like a short git hash); the response and the recorded event always carry the resolved full id. A prefix that matches more than one route fails with `route_request_id_ambiguous` listing the matching ids instead of guessing.
+
+**`action` aliases `op`.** In the `write` tool, when `op` is absent, `action` may name the op: `action: "create"|"update"|"delete"|"batch"|"index"|"vocab"|"plan"|"session"`. The batch sub-commands keep their own names in `action` (`add`, `finish`, `append`, ...) and require an explicit `op: "batch"` because `update`/`remove` collide with op names — that collision is why `action: "update"` always means `op: "update"`. A call with `action: "append"` and no `op` fails telling you to pass `op: "batch"`. Prefer an explicit `op` in new calls.
+
 **One op per call, only that op's properties.** `write` takes one flat property bag, but each op consumes only its own properties; a foreign property is rejected with the accepted list, so fix the call instead of retrying it. Contract: `src/commands/mcp_write_contract.rs`.
 
 | op | properties (beyond `domain`/`event_log`/`no_index`) |
@@ -62,6 +66,8 @@ Shortest path that keeps MCP calls valid and cheap. MCP is the intended entry po
 | `vocab` | `action` + `vocab_kind`/`terms`/`source`/`oneway`/`path` |
 | `plan` | `action` + `scenario`/`dep`/`to`/`reason` |
 | `session` | `action` + `task`/`session` |
+
+**Discovering the parameters.** Three layers, cheapest first: (1) `tools/list` — every tool's `inputSchema` describes each property, and `write` carries `if`/`then` branches per op and per action of the ops that take one (`batch`, `vocab`, `plan`, `session`) naming exactly the accepted properties; (2) a rejected call echoes the accepted property list and required locator; (3) the CLI reference (`memroute <command> --help`) and README for semantics. Do not guess a property name: if it is not in the schema branch for the op you are calling, it will be rejected.
 
 **Hashes.** `section_hash` is the body hash of one section and the only value `update --replace` accepts as `expected_hash`; `file_hash` is the whole-file hash and must never be used for that.
 

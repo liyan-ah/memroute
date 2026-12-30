@@ -584,8 +584,8 @@ pub(crate) fn batch_command(
                 bail!("--outcome requires --request-id");
             }
             if let Some(request_id) = request_id.as_deref() {
-                validate_request_id(event_log, request_id)?;
-                notes.push(format!("references route request `{request_id}`"));
+                let resolved = validate_request_id(event_log, request_id)?;
+                notes.push(format!("references route request `{resolved}`"));
             }
             if let Some(outcome) = outcome {
                 notes.push(format!("knowledge outcome: {}", outcome.as_str()));
@@ -719,14 +719,14 @@ pub(crate) fn batch_command(
 
 /// When a route request id is supplied, it must exist in the same event log
 /// that recorded the route (mirrors the `feedback` contract).
-fn validate_request_id(event_log: Option<&EventLog>, request_id: &str) -> Result<()> {
+fn validate_request_id(event_log: Option<&EventLog>, request_id: &str) -> Result<String> {
     let Some(event_log) = event_log else {
         bail!(
             "--request-id requires the event log that recorded the route (event logging is disabled)"
         );
     };
-    let _ = event_log.route_event(request_id)?;
-    Ok(())
+    let event = event_log.route_event(request_id)?;
+    Ok(event.request_id)
 }
 
 /// Batch summaries for `route`: read `tasks/<task>/batch.md`
@@ -863,5 +863,45 @@ mod tests {
         let parsed = parse_batches(&doc);
         assert_eq!(parsed.len(), 1);
         assert!(parsed[0].is_open());
+    }
+
+    #[test]
+    fn batch_append_resolves_a_request_id_prefix_to_the_full_id() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let event_log = crate::events::EventLog {
+            path: temp.path().join("events.jsonl"),
+        };
+        let full_id = "route_ab12cd34ef56ab78";
+        event_log
+            .append(&crate::events::RouteInvocationEvent {
+                schema_version: 1,
+                event_type: "route_invoked".to_owned(),
+                timestamp_epoch_millis: 1,
+                request_id: full_id.to_owned(),
+                task_id: None,
+                domain: "demo".to_owned(),
+                intent_fingerprint: None,
+                risk: "normal".to_owned(),
+                scopes: vec!["demo".to_owned()],
+                duration_millis: 1,
+                index_fingerprint: "sha256:index".to_owned(),
+                l1_context: vec![],
+                l2_context: vec![],
+                refs: vec![],
+            })
+            .unwrap();
+        // The note records the resolved full id, not the short prefix.
+        for needle in ["route_ab12cd34", "ab12cd34"] {
+            assert_eq!(
+                validate_request_id(Some(&event_log), needle).unwrap(),
+                full_id
+            );
+        }
+        let error = validate_request_id(Some(&event_log), "route_deadbeef").unwrap_err();
+        let payload = crate::error::payload_of(&error).unwrap();
+        assert_eq!(payload.code, "route_request_not_found");
+        // Without an event log the message names the opt-out.
+        let error = validate_request_id(None, full_id).unwrap_err();
+        assert!(error.to_string().contains("event logging is disabled"));
     }
 }
