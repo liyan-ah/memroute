@@ -518,6 +518,8 @@ mod tests {
             verified_at: None,
             canonical_ref: None,
             content_hash: content_hash("sensitive source text"),
+            citations: 0,
+            recall_arms: Vec::new(),
             excerpt: Some("sensitive source text".to_owned()),
         }];
         let candidates = event_candidates(&results);

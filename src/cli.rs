@@ -104,6 +104,8 @@ pub(crate) enum Command {
     Gaps(GapsArgs),
     /// Record how an agent or caller used the candidates from a prior route request.
     Feedback(FeedbackArgs),
+    /// Run retrieval regression cases against the current index.
+    Eval(EvalArgs),
     /// Analyze local execution records and report retrieval effectiveness metrics.
     Analyze(AnalyzeArgs),
     /// Maintain the entity and synonym dictionaries used by the indexer and queries.
@@ -654,6 +656,23 @@ pub(crate) struct AuditArgs {
     /// and rejected, and stale sections never used by any route. Read-only.
     #[arg(long)]
     pub(crate) feedback: bool,
+
+    /// Report credential-shaped values and personal data found in indexed
+    /// knowledge files. Read-only.
+    #[arg(long)]
+    pub(crate) secrets: bool,
+
+    /// Report near-duplicate sections: pairs of indexed sections that state
+    /// the same content. Read-only; nothing is merged.
+    #[arg(long)]
+    pub(crate) duplicates: bool,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct EvalArgs {
+    /// JSON file with the retrieval cases to run.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) cases: PathBuf,
 }
 
 #[derive(Args, Debug)]

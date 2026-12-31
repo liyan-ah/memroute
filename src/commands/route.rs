@@ -36,14 +36,51 @@ pub(crate) struct BatchSummary {
     title: String,
 }
 
+/// The ranking weights that produced a result.
+///
+/// The knowledge-kind order is fixed by policy and therefore not listed
+/// here; everything the workspace can tune is reported so a reader can
+/// reproduce the ordering.
+#[derive(Debug, Serialize)]
+pub(crate) struct RankingWeights {
+    rrf_k: f32,
+    recency_half_life_days: f32,
+    recency_max_boost: f32,
+    citation_max_boost: f32,
+    citation_max_count: u16,
+    mention_max_boost: f32,
+    mention_max_count: u16,
+    domain_preference: f32,
+    /// Weight of each recall arm in the fusion.
+    arm_weights: std::collections::BTreeMap<String, f32>,
+}
+
+impl RankingWeights {
+    fn of(ranking: &crate::config::RankingConfig) -> Self {
+        Self {
+            rrf_k: ranking.rrf_k,
+            recency_half_life_days: ranking.recency_half_life_days,
+            recency_max_boost: ranking.recency_max_boost,
+            citation_max_boost: ranking.citation_max_boost,
+            citation_max_count: ranking.citation_max_count,
+            mention_max_boost: ranking.mention_max_boost,
+            mention_max_count: ranking.mention_max_count,
+            domain_preference: ranking.domain_preference,
+            arm_weights: ranking.arm_weights.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct RouteOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     request_id: Option<String>,
     task: TaskProfile,
-    l1_context: Vec<SearchResult>,
-    l2_context: Vec<SearchResult>,
-    refs: Vec<SearchResult>,
+    pub(crate) l1_context: Vec<SearchResult>,
+    pub(crate) l2_context: Vec<SearchResult>,
+    pub(crate) refs: Vec<SearchResult>,
+    /// The ranking weights this result was produced with.
+    pub(crate) ranking: RankingWeights,
     dependencies: Vec<DependencyOutput>,
     batches: Vec<TaskBatches>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -138,9 +175,24 @@ pub(crate) struct TaskProfile {
 pub(crate) fn route_command(
     root: &Path,
     config: &Config,
-    args: RouteArgs,
+    args: &RouteArgs,
     event_log: Option<&EventLog>,
 ) -> Result<()> {
+    let output = route_output(root, config, args, event_log)?;
+    print_output(&output)
+}
+
+/// Collect the routed candidates for one request.
+///
+/// `route` prints the result; `eval` calls this directly so a retrieval
+/// regression case runs in the same process as the command it checks.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn route_output(
+    root: &Path,
+    config: &Config,
+    args: &RouteArgs,
+    event_log: Option<&EventLog>,
+) -> Result<RouteOutput> {
     let started = Instant::now();
     let plan_mode = !args.lookup;
     if plan_mode && !(3..=8).contains(&args.limit) {
@@ -152,46 +204,77 @@ pub(crate) fn route_command(
     ensure_index(root, config)?;
     let vocab = Vocab::load(root)?;
     let owning = args.domain.first().cloned();
-    let scopes = route_scopes(config, &args)?;
+    let scopes = route_scopes(config, args)?;
     let index = open_index(root, config)?;
     let fields = Fields::from_schema(&index.schema())?;
+    let reader = index
+        .reader_builder()
+        .reload_policy(tantivy::ReloadPolicy::OnCommitWithDelay)
+        .try_into()?;
     let query = args.query.join(" ");
-    let combined_query = build_route_query(&args, &query);
-    let candidates = search_scoped(
-        &index,
-        &fields,
+    let combined_query = build_route_query(args, &query);
+    // The candidate pool per arm is deeper than the requested context, so a
+    // candidate that one arm ranks just outside the pool can still win the
+    // fused ranking. The floor keeps that depth for small limits: without it a
+    // section that no arm ranks inside `limit * 8` becomes invisible to the
+    // fusion, even when it would rank high after fusion.
+    let candidate_limit = args.limit.saturating_mul(8).max(64);
+    let kinds = crate::recall::candidate_kinds();
+    // Four arms answer the request in parallel: keyword search, identifier
+    // search, the domain navigation table, and the dependency graph. The
+    // fused result keeps the arm that produced every candidate, so an agent
+    // can see why a section was offered.
+    let context = crate::recall::RecallContext {
+        index: &index,
+        reader: &reader,
+        fields: &fields,
+        scopes: &scopes,
+        vocab: Some(&vocab),
+    };
+    let text_arm = crate::recall::text_arm(
+        &context,
         &combined_query,
-        &scopes,
-        &[
-            KIND_STABLE_FACT.to_owned(),
-            KIND_RUNBOOK.to_owned(),
-            KIND_TASK_EXPERIENCE.to_owned(),
-            KIND_PLAN.to_owned(),
-        ],
+        &kinds,
         &args.entities,
-        None,
-        args.limit.saturating_mul(8),
-        Some(&vocab),
+        candidate_limit,
     )?;
-    let ranked = rank_route_candidates(candidates, owning.as_deref(), args.limit);
-    let mut l1_context = Vec::new();
-    let mut l2_context = Vec::new();
-    let mut total = 0usize;
+    let exact_arm = crate::recall::exact_arm(&context, &combined_query, &kinds, candidate_limit)?;
+    let navigation_arm = crate::recall::navigation_arm(&context, &combined_query, candidate_limit)?;
+    let graph = crate::recall::load_links(root, config);
+    let seeds = crate::recall::fuse(
+        &[text_arm.clone(), exact_arm.clone(), navigation_arm.clone()],
+        config.ranking.rrf_k,
+        &config.ranking.arm_weights,
+    );
+    let link_arm = crate::recall::link_arm(&context, &seeds, &graph, candidate_limit)?;
+    let candidates = crate::recall::fuse(
+        &[text_arm, exact_arm, navigation_arm, link_arm],
+        config.ranking.rrf_k,
+        &config.ranking.arm_weights,
+    );
+    let ranked = rank_route_candidates(candidates, owning.as_deref(), &graph, &config.ranking);
+    // The context budget is filled in two passes: confirmed knowledge first
+    // (policy: stable facts and runbooks rank ahead of task records and
+    // plans), then the task layer with what is left. One slot is reserved for
+    // the task layer whenever it has candidates, so a strongly linked task
+    // record can never squeeze the knowledge it points at out of the context.
+    let mut l1_candidates: Vec<SearchResult> = Vec::new();
+    let mut l2_candidates: Vec<SearchResult> = Vec::new();
     for mut result in ranked {
-        if total >= args.limit {
-            break;
-        }
         apply_excerpt_mode(&mut result, args.excerpt);
-        let l1_candidate = matches!(result.kind.as_str(), KIND_STABLE_FACT | KIND_RUNBOOK);
-        let l2_candidate = matches!(result.kind.as_str(), KIND_TASK_EXPERIENCE | KIND_PLAN);
-        if l1_candidate && l1_context.len() < args.limit {
-            l1_context.push(result);
-            total += 1;
-        } else if l2_candidate && l2_context.len() < args.limit {
-            l2_context.push(result);
-            total += 1;
+        if matches!(result.kind.as_str(), KIND_STABLE_FACT | KIND_RUNBOOK) {
+            l1_candidates.push(result);
+        } else if matches!(result.kind.as_str(), KIND_TASK_EXPERIENCE | KIND_PLAN) {
+            l2_candidates.push(result);
         }
     }
+    let l1_budget = knowledge_budget(args.limit, l2_candidates.len());
+    l1_candidates.truncate(l1_budget);
+    let l2_budget = args.limit.saturating_sub(l1_candidates.len());
+    l2_candidates.truncate(l2_budget);
+    let l1_context = l1_candidates;
+    let l2_context = l2_candidates;
+
     let refs = if args.risk.is_high() {
         let mut refs = search_scoped(
             &index,
@@ -219,9 +302,9 @@ pub(crate) fn route_command(
     } else {
         (Vec::new(), Vec::new())
     };
-    let recall = recall_report(&args, &query, &l1_context, &l2_context, &refs);
+    let recall = recall_report(args, &query, &l1_context, &l2_context, &refs);
     let vocab_matches = vocab_report(&vocab, &query, &args.entities);
-    let mut notes = route_notes(&args, &scopes, &refs, &dependencies);
+    let mut notes = route_notes(args, &scopes, &refs, &dependencies);
     if let Some(report) = &vocab_matches {
         let expansions = report
             .synonyms_expanded
@@ -262,16 +345,17 @@ pub(crate) fn route_command(
         task: TaskProfile {
             domain: owning.unwrap_or_default(),
             query,
-            task_id: args.task_id,
-            intent: args.intent,
-            entities: args.entities,
-            environment: args.environment,
+            task_id: args.task_id.clone(),
+            intent: args.intent.clone(),
+            entities: args.entities.clone(),
+            environment: args.environment.clone(),
             risk: format!("{:?}", args.risk).to_lowercase(),
             scopes,
         },
         l1_context,
         l2_context,
         refs,
+        ranking: RankingWeights::of(&config.ranking),
         dependencies,
         batches,
         recall,
@@ -310,7 +394,7 @@ pub(crate) fn route_command(
     {
         crate::commands::session::record_route_request(root, session_id, request_id)?;
     }
-    print_output(&output)
+    Ok(output)
 }
 
 /// Compute entity/term coverage of the routed candidates so agents can judge
@@ -628,38 +712,101 @@ pub(crate) fn build_route_query(args: &RouteArgs, query: &str) -> String {
 }
 
 pub(crate) fn rank_route_candidates(
-    candidates: Vec<SearchResult>,
+    candidates: Vec<crate::recall::Candidate>,
     owning_domain: Option<&str>,
-    limit: usize,
+    graph: &crate::links::LinkGraph,
+    ranking: &crate::config::RankingConfig,
 ) -> Vec<SearchResult> {
     let mut scored = candidates
         .into_iter()
-        .map(|result| {
-            let kind_bonus = match result.kind.as_str() {
-                KIND_STABLE_FACT => 60.0,
-                KIND_RUNBOOK => 45.0,
-                KIND_PLAN => 20.0,
-                KIND_TASK_EXPERIENCE => 5.0,
-                _ => 0.0,
+        .map(|candidate| {
+            let kind_factor = match candidate.result.kind.as_str() {
+                KIND_RUNBOOK => 0.95,
+                KIND_PLAN => 0.8,
+                KIND_TASK_EXPERIENCE => 0.7,
+                _ => 1.0,
             };
-            let domain_bonus = if owning_domain.is_some_and(|domain| result.domain == domain) {
-                20.0
-            } else {
-                0.0
-            };
-            (result.score + kind_bonus + domain_bonus, result)
+            let domain_factor =
+                if owning_domain.is_some_and(|domain| candidate.result.domain == domain) {
+                    1.0
+                } else {
+                    ranking.domain_preference
+                };
+            let recency_factor = recency_factor(candidate.result.verified_at.as_deref(), ranking);
+            let document =
+                crate::links::document_key(&candidate.result.domain, &candidate.result.path);
+            let citation_count = graph.citation_count(&document);
+            let mention_count = graph.mentions.get(&document).copied().unwrap_or_default();
+            let citations = u16::try_from(citation_count).unwrap_or(u16::MAX);
+            let mentions = u16::try_from(mention_count).unwrap_or(u16::MAX);
+            let citation_boost =
+                ranking.citation_max_boost * f32::from(citations.min(ranking.citation_max_count));
+            let mention_boost =
+                ranking.mention_max_boost * f32::from(mentions.min(ranking.mention_max_count));
+            let citation_factor = 1.0 + citation_boost + mention_boost;
+            let fused = candidate.rrf * 1000.0;
+            let weighted = fused * kind_factor * domain_factor * recency_factor * citation_factor;
+            let score = weighted + candidate.keyword_score.min(10.0);
+            let mut result = candidate.result;
+            result.score = score;
+            result.citations = citation_count;
+            result.recall_arms = candidate
+                .arms
+                .iter()
+                .map(|arm| (*arm).to_owned())
+                .collect::<Vec<_>>();
+            (score, result)
         })
         .collect::<Vec<_>>();
     scored.sort_by(|left, right| right.0.total_cmp(&left.0));
     let mut seen = HashSet::new();
+    // The budget is applied when the context is split into the knowledge
+    // and the task layer; truncating here would drop the knowledge that a
+    // strongly linked task record pushed past the limit.
     scored
         .into_iter()
         .filter_map(|(_, result)| {
             let key = format!("{}:{}:{}", result.domain, result.path, result.heading_path);
             seen.insert(key).then_some(result)
         })
-        .take(limit)
         .collect()
+}
+
+/// How many slots the knowledge layer may use inside the context budget.
+///
+/// The task layer keeps one slot whenever it has candidates, so a strongly
+/// linked task record can never squeeze the knowledge it points at out of the
+/// context.
+pub(crate) const fn knowledge_budget(limit: usize, task_candidates: usize) -> usize {
+    if task_candidates == 0 {
+        limit
+    } else {
+        limit.saturating_sub(1)
+    }
+}
+
+/// Ranking factor for how recently a section was verified.
+///
+/// A section verified today is worth more than one verified a year ago, but
+/// the factor never demotes a section below the neutral weight: freshness
+/// breaks ties, it does not hide knowledge.
+pub(crate) fn recency_factor(
+    verified_at: Option<&str>,
+    ranking: &crate::config::RankingConfig,
+) -> f32 {
+    let Some(verified_at) = verified_at else {
+        return 1.0;
+    };
+    let Some(age) = crate::commands::audit::days_since(verified_at) else {
+        return 1.0;
+    };
+    if age <= 0 {
+        return 1.0 + ranking.recency_max_boost;
+    }
+    let age = f32::from(u16::try_from(age.clamp(0, i64::from(u16::MAX))).unwrap_or(u16::MAX));
+    let decay = 1.0 - age / ranking.recency_half_life_days;
+    let boost = ranking.recency_max_boost * decay;
+    (1.0 + boost).max(1.0)
 }
 
 #[cfg(test)]
@@ -707,6 +854,8 @@ mod tests {
             verified_at: None,
             canonical_ref: None,
             content_hash: String::new(),
+            citations: 0,
+            recall_arms: Vec::new(),
             excerpt: Some("alpha body".to_owned()),
         };
         let recall = recall_report(&args, "alpha gamma", &[result], &[], &[]).unwrap();
@@ -744,6 +893,8 @@ mod tests {
             verified_at: None,
             canonical_ref: None,
             content_hash: String::new(),
+            citations: 0,
+            recall_arms: Vec::new(),
             excerpt: Some("body text".to_owned()),
         };
         apply_excerpt_mode(&mut result, ExcerptMode::Full);
@@ -776,52 +927,102 @@ mod tests {
         );
     }
 
+    fn candidate(chunk_id: &str, kind: &str, path: &str) -> crate::recall::Candidate {
+        crate::recall::Candidate {
+            result: SearchResult {
+                score: 0.0,
+                chunk_id: chunk_id.to_owned(),
+                domain: "demo".to_owned(),
+                kind: kind.to_owned(),
+                path: path.to_owned(),
+                heading_path: "Section".to_owned(),
+                line_start: 1,
+                line_end: 10,
+                title: "Section".to_owned(),
+                entities: vec![],
+                entity_terms: vec![],
+                environment: vec![],
+                lifecycle: vec![],
+                source_urls: vec![],
+                verified_at: None,
+                canonical_ref: None,
+                content_hash: String::new(),
+                citations: 0,
+                recall_arms: vec![],
+                excerpt: None,
+            },
+            arms: vec!["text"],
+            rrf: 1.0 / 61.0,
+            keyword_score: 0.0,
+        }
+    }
+
     #[test]
-    fn route_ranking_prefers_navigated_stable_knowledge() {
+    fn route_ranking_prefers_stable_knowledge_over_task_experience() {
         let candidates = vec![
-            SearchResult {
-                score: 40.0,
-                chunk_id: "chunk_demo_task".to_owned(),
-                domain: "demo".to_owned(),
-                kind: KIND_TASK_EXPERIENCE.to_owned(),
-                path: "tasks/a/task.md".to_owned(),
-                heading_path: "Task".to_owned(),
-                line_start: 1,
-                line_end: 10,
-                title: "Task".to_owned(),
-                entities: vec![],
-                entity_terms: vec![],
-                environment: vec![],
-                lifecycle: vec![],
-                source_urls: vec![],
-                verified_at: None,
-                canonical_ref: None,
-                content_hash: String::new(),
-                excerpt: None,
-            },
-            SearchResult {
-                score: 50.0,
-                chunk_id: "chunk_demo_fact".to_owned(),
-                domain: "demo".to_owned(),
-                kind: KIND_STABLE_FACT.to_owned(),
-                path: "memory/topic.md".to_owned(),
-                heading_path: "Fact".to_owned(),
-                line_start: 1,
-                line_end: 10,
-                title: "Fact".to_owned(),
-                entities: vec![],
-                entity_terms: vec![],
-                environment: vec![],
-                lifecycle: vec![],
-                source_urls: vec![],
-                verified_at: None,
-                canonical_ref: None,
-                content_hash: String::new(),
-                excerpt: None,
-            },
+            candidate("chunk_demo_task", KIND_TASK_EXPERIENCE, "tasks/a/task.md"),
+            candidate("chunk_demo_fact", KIND_STABLE_FACT, "memory/topic.md"),
         ];
-        let ranked = rank_route_candidates(candidates, None, 2);
+        let graph = crate::links::LinkGraph::default();
+        let ranking = crate::config::RankingConfig::default();
+        let ranked = rank_route_candidates(candidates, None, &graph, &ranking);
         assert_eq!(ranked[0].kind, KIND_STABLE_FACT);
+    }
+
+    #[test]
+    fn route_ranking_reports_arms_and_citation_count() {
+        let mut graph = crate::links::LinkGraph::default();
+        graph.citations.insert("demo/memory/topic.md".to_owned(), 3);
+        let candidates = vec![candidate(
+            "chunk_demo_fact",
+            KIND_STABLE_FACT,
+            "memory/topic.md",
+        )];
+        let ranking = crate::config::RankingConfig::default();
+        let ranked = rank_route_candidates(candidates, None, &graph, &ranking);
+        assert_eq!(ranked[0].citations, 3);
+        assert_eq!(ranked[0].recall_arms, vec!["text"]);
+    }
+
+    #[test]
+    fn citation_and_domain_weights_are_configurable() {
+        let mut graph = crate::links::LinkGraph::default();
+        graph.citations.insert("demo/memory/cited.md".to_owned(), 3);
+        let candidates = vec![
+            candidate("chunk_plain", KIND_STABLE_FACT, "memory/plain.md"),
+            candidate("chunk_cited", KIND_STABLE_FACT, "memory/cited.md"),
+        ];
+        let ranking = crate::config::RankingConfig::default();
+        let ranked = rank_route_candidates(candidates.clone(), Some("demo"), &graph, &ranking);
+        assert_eq!(ranked[0].chunk_id, "chunk_cited");
+
+        // Without the citation boost the two candidates tie.
+        let flat = crate::config::RankingConfig {
+            citation_max_boost: 0.0,
+            ..crate::config::RankingConfig::default()
+        };
+        let ranked = rank_route_candidates(candidates, Some("demo"), &graph, &flat);
+        assert!((ranked[0].score - ranked[1].score).abs() < 0.001);
+    }
+
+    #[test]
+    fn knowledge_budget_keeps_a_slot_for_the_task_layer() {
+        // Without task candidates the knowledge layer may use the whole budget.
+        assert_eq!(knowledge_budget(5, 0), 5);
+        // With task candidates one slot is reserved for them.
+        assert_eq!(knowledge_budget(5, 3), 4);
+        assert_eq!(knowledge_budget(1, 1), 0);
+    }
+
+    #[test]
+    fn recency_factor_rewards_fresh_knowledge_and_never_demotes() {
+        let ranking = crate::config::RankingConfig::default();
+        let fresh = recency_factor(Some("2999-01-01"), &ranking);
+        let stale = recency_factor(Some("2000-01-01"), &ranking);
+        let unknown = recency_factor(None, &ranking);
+        assert!(fresh > 1.0);
+        assert_eq!(stale, 1.0);
+        assert_eq!(unknown, 1.0);
     }
 
     #[test]
@@ -897,6 +1098,8 @@ mod tests {
             verified_at: None,
             canonical_ref: None,
             content_hash: String::new(),
+            citations: 0,
+            recall_arms: Vec::new(),
             excerpt: None,
         };
         let ranked = [

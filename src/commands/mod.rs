@@ -2,6 +2,7 @@ pub(crate) mod agent;
 pub(crate) mod analyze;
 pub(crate) mod audit;
 pub(crate) mod batch;
+pub(crate) mod eval;
 pub(crate) mod feedback;
 pub(crate) mod gaps;
 pub(crate) mod impact;

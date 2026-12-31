@@ -587,12 +587,18 @@ fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<Stri
             push_repeated(&mut args, "--chunk", arguments.get("chunk"));
             push_optional(&mut args, "--session", arguments.get("session"));
         }
+        "eval" => {
+            args.push("eval".to_owned());
+            push_optional(&mut args, "--cases", arguments.get("cases"));
+        }
         "audit" => {
             args.push("audit".to_owned());
             push_flag(&mut args, "--refs", arguments.get("refs"));
             push_flag(&mut args, "--fingerprints", arguments.get("fingerprints"));
             push_flag(&mut args, "--deep", arguments.get("deep"));
             push_flag(&mut args, "--feedback", arguments.get("feedback"));
+            push_flag(&mut args, "--secrets", arguments.get("secrets"));
+            push_flag(&mut args, "--duplicates", arguments.get("duplicates"));
         }
         "analyze" => {
             args.push("analyze".to_owned());
@@ -1081,6 +1087,17 @@ fn tool_definitions() -> Vec<Value> {
             }),
         ),
         tool(
+            "eval",
+            "Run retrieval regression cases against the current index and report the hit rate. Each case is a JSON object with `query`, optional `domain`, optional `limit`, and `expect` (a list of `domain/path#heading` or `domain/path` entries). Exits with code 2 when a case misses.",
+            &json!({
+                "type": "object",
+                "properties": {
+                    "cases": string_property("Path to the JSON file with the retrieval cases")
+                },
+                "required": ["cases"]
+            }),
+        ),
+        tool(
             "audit",
             "Find broken navigation references, unrouted memory files, and dependency issues.",
             &json!({
@@ -1089,7 +1106,9 @@ fn tool_definitions() -> Vec<Value> {
                     "refs": { "type": "boolean" },
                     "fingerprints": { "type": "boolean" },
                     "deep": { "type": "boolean" },
-                    "feedback": { "type": "boolean" }
+                    "feedback": { "type": "boolean" },
+                    "secrets": { "type": "boolean", "description": "Report credential-shaped values and personal data in indexed knowledge files" },
+                    "duplicates": { "type": "boolean", "description": "Report near-duplicate sections that state the same content" }
                 }
             }),
         ),

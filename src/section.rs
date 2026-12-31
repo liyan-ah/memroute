@@ -324,6 +324,40 @@ pub(crate) fn add_new_section(content: &str, title: &str, body: &str) -> Result<
     Ok(out)
 }
 
+/// Append text to a nested block without touching its siblings.
+///
+/// The append-only template sections keep their governed list format; a
+/// nested block (a heading addressed by its ` > ` path) receives the text at
+/// the end of its own paragraph, before its first child heading, so the
+/// sibling blocks of the parent section stay byte-identical.
+pub(crate) fn append_to_block(content: &str, selector: &str, body: &str) -> Result<String> {
+    let located = require_section(content, selector)?;
+    let section = located.section;
+    let lines = line_slice(content);
+    let child_start = lines
+        .iter()
+        .enumerate()
+        .skip(section.line)
+        .find(|(_, line)| heading_level(line).is_some_and(|level| level > section.level))
+        .map(|(index, _)| index + 1);
+    let end = child_start.unwrap_or(section.line_end).max(section.line);
+    let end = end.min(lines.len().max(1));
+    let mut block = lines[section.line - 1..end.max(section.line)]
+        .join("\n")
+        .trim_end()
+        .to_owned();
+    let addition = body.trim_end();
+    if !addition.is_empty() {
+        if !block.is_empty() {
+            block.push('\n');
+        }
+        block.push_str(addition);
+    }
+    let new_block = format!("{block}\n");
+    let updated = replace_lines(content, section.line, end, &new_block);
+    Ok(ensure_trailing_newline(updated))
+}
+
 /// One-based inclusive end line of the whole subtree owned by `target`: the
 /// line before the next heading at the same or a higher level (or end of
 /// document). Section line ranges from `markdown_sections` stop at the next

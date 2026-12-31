@@ -27,14 +27,14 @@ use crate::{
         index::maybe_rebuild_index,
         plan::{check_plan_dependencies, delete_plan_state},
     },
-    config::{Config, require_domain, resolve_domain},
+    config::{Config, require_domain, resolve_domain, secret_scan_policy},
     dependency::{parse_declaration_lines, resolve_target},
     events::{EventLog, emit_command_invocation},
     manifest::read_manifest,
     section::{
-        add_dependency, add_new_section, append_to_section, delete_section, find_any_section,
-        find_fixed_section, normalize_replacement, remove_dependency, replace_section_body,
-        subtree_end, validate_section_name, verify_expected_hash,
+        add_dependency, add_new_section, append_to_block, append_to_section, delete_section,
+        find_any_section, find_fixed_section, normalize_replacement, remove_dependency,
+        replace_section_body, subtree_end, validate_section_name, verify_expected_hash,
     },
     template::{
         HeaderInput, KnowledgeKind, batch_path, memory_kind_of, memory_path, plan_path,
@@ -132,6 +132,121 @@ pub(crate) fn write_file(path: &Path, content: &str) -> Result<()> {
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
     fs::write(path, content).with_context(|| format!("write {}", path.display()))
+}
+
+/// Write a new knowledge file after applying the secret-scan policy.
+///
+/// The whole file is new, so every finding is one this write introduces. The
+/// stored text is returned because the `redact` policy rewrites the value.
+fn write_guarded(
+    config: &Config,
+    path: &Path,
+    content: &str,
+    what: &str,
+    notes: &mut Vec<String>,
+) -> Result<String> {
+    let policy = secret_scan_policy(config)?;
+    let (text, findings) =
+        crate::secret_scan::apply(policy, content, what).map_err(anyhow::Error::msg)?;
+    if !findings.is_empty() {
+        notes.push(format!(
+            "secret scan: {}",
+            findings
+                .iter()
+                .map(crate::secret_scan::Finding::describe)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    write_file(path, &text)?;
+    Ok(text)
+}
+
+/// One-based inclusive line ranges of the sections whose body changed between
+/// `previous` and `updated`.
+fn changed_line_ranges(previous: &str, updated: &str) -> Vec<(usize, usize)> {
+    let before = section_hashes(previous);
+    let after = section_hashes(updated);
+    let lines = updated.lines().collect::<Vec<_>>();
+    policy_kernel::heading::markdown_sections(&lines)
+        .into_iter()
+        .filter(|section| before.get(&section_key(section)) != after.get(&section_key(section)))
+        .map(|section| (section.line, section.line_end))
+        .collect()
+}
+
+/// Apply the secret-scan policy to the regions an update changed.
+///
+/// A credential-shaped value inside a changed section was introduced by this
+/// write and is blocked under the `block` policy. The same value elsewhere in
+/// the file predates the edit, so it is reported without blocking it.
+fn guard_update_content(
+    config: &Config,
+    previous: &str,
+    updated: &str,
+    notes: &mut Vec<String>,
+) -> Result<String> {
+    let policy = secret_scan_policy(config)?;
+    if policy == crate::secret_scan::Policy::Off {
+        return Ok(updated.to_owned());
+    }
+    let ranges = changed_line_ranges(previous, updated);
+    let findings = crate::secret_scan::scan_ranges(updated);
+    let mut introduced = Vec::new();
+    let mut preexisting = Vec::new();
+    for finding in &findings {
+        let inside = ranges
+            .iter()
+            .any(|(start, end)| finding.line >= *start && finding.line <= *end);
+        if inside {
+            introduced.push(finding.clone());
+        } else {
+            preexisting.push(finding);
+        }
+    }
+    if policy == crate::secret_scan::Policy::Redact {
+        let text = crate::secret_scan::redact_ranges(updated, &introduced);
+        if !introduced.is_empty() {
+            notes.push(format!(
+                "secret scan redacted: {}",
+                introduced
+                    .iter()
+                    .map(|finding| format!("{} at line {}", finding.kind, finding.line))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        return Ok(text);
+    }
+    let credentials = introduced
+        .iter()
+        .filter(|finding| finding.severity == crate::secret_scan::Severity::Credential)
+        .collect::<Vec<_>>();
+    if policy == crate::secret_scan::Policy::Block && !credentials.is_empty() {
+        let listed = credentials
+            .iter()
+            .map(|finding| format!("{} at line {}", finding.kind, finding.line))
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!(
+            "refused to write the update: {listed}. \
+             Knowledge files must not contain credentials, tokens, or private keys; \
+             reference the authoritative secret store instead. \
+             To store the text anyway, set `secret_scan = \"warn\"` (values stay in the file and in the index) \
+             or `secret_scan = \"redact\"` (values are replaced with [REDACTED:<kind>]) in memroute.toml."
+        );
+    }
+    if !preexisting.is_empty() {
+        notes.push(format!(
+            "secret scan (pre-existing, outside the edited sections): {}",
+            preexisting
+                .iter()
+                .map(|finding| format!("{} at line {}", finding.kind, finding.line))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    Ok(updated.to_owned())
 }
 
 /// Read body text from `--from-file` or `--stdin` only.
@@ -247,15 +362,9 @@ pub(crate) fn create_command(
                 Some(&relative),
             );
             let content = render_skeleton(kind, &header);
-            write_file(&path, &content)?;
-            (
-                "memory".to_owned(),
-                domain,
-                relative,
-                path,
-                content,
-                vec![format!("review source: {}", review_source.trim())],
-            )
+            let mut notes = vec![format!("review source: {}", review_source.trim())];
+            let content = write_guarded(config, &path, &content, "memory file", &mut notes)?;
+            ("memory".to_owned(), domain, relative, path, content, notes)
         }
         CreateCommand::Task {
             domain,
@@ -295,10 +404,10 @@ pub(crate) fn create_command(
             if let Some(goal) = goal.filter(|goal| !goal.trim().is_empty()) {
                 content = set_initial_section(&content, "目标", &goal)?;
             }
-            write_file(&path, &content)?;
+            let mut notes = vec![format!("created scripts/{task}/")];
+            let content = write_guarded(config, &path, &content, "task file", &mut notes)?;
             fs::create_dir_all(task_scripts_dir(&domain_root, &task))
                 .with_context(|| format!("create scripts directory for task `{task}`"))?;
-            let mut notes = vec![format!("created scripts/{task}/")];
             if with_batch {
                 let batch = batch_path(&domain_root, &task);
                 if !batch.exists() {
@@ -344,18 +453,12 @@ pub(crate) fn create_command(
             if let Some(goal) = goal.filter(|goal| !goal.trim().is_empty()) {
                 content = set_initial_section(&content, "目标", &goal)?;
             }
-            write_file(&path, &content)?;
-            (
-                "plan".to_owned(),
-                domain,
-                relative,
-                path,
-                content,
-                vec![
-                    "## 依赖 只允许 L1 与 Ref；plan 不引用 task".to_owned(),
-                    "高风险计划须填写 回滚/止损 与 风险与授权边界".to_owned(),
-                ],
-            )
+            let mut notes = vec![
+                "## 依赖 只允许 L1 与 Ref；plan 不引用 task".to_owned(),
+                "高风险计划须填写 回滚/止损 与 风险与授权边界".to_owned(),
+            ];
+            let content = write_guarded(config, &path, &content, "plan file", &mut notes)?;
+            ("plan".to_owned(), domain, relative, path, content, notes)
         }
         CreateCommand::Ref {
             domain,
@@ -411,15 +514,9 @@ pub(crate) fn create_command(
                     &format!("- 负责人：{}", owner.trim()),
                 )?;
             }
-            write_file(&path, &content)?;
-            (
-                "ref".to_owned(),
-                domain,
-                relative,
-                path,
-                content,
-                vec!["Ref 只登记核验入口与时间，不缓存原文".to_owned()],
-            )
+            let mut notes = vec!["Ref 只登记核验入口与时间，不缓存原文".to_owned()];
+            let content = write_guarded(config, &path, &content, "reference file", &mut notes)?;
+            ("ref".to_owned(), domain, relative, path, content, notes)
         }
     };
     let _ = path;
@@ -582,13 +679,16 @@ fn apply_section_update(
 
 /// Append body text to an append-only section; every non-empty supplied line
 /// becomes a list item when it is not already one.
+///
+/// A nested block (a heading addressed by its ` > ` path) receives the text
+/// at the end of its own paragraph instead, so a long section can grow one
+/// block at a time without rewriting its siblings.
 fn append_to_section_body(
     kind: KnowledgeKind,
     content: &str,
     section: &str,
     body: &str,
 ) -> Result<String> {
-    let mut updated = content.to_owned();
     let entries = body
         .lines()
         .map(str::trim)
@@ -597,6 +697,15 @@ fn append_to_section_body(
     if entries.is_empty() {
         bail!("--append body is empty");
     }
+    // A nested block (a heading below level two) receives the text at the
+    // end of its own paragraph, so a long section can grow one block at a
+    // time without rewriting its siblings.
+    if let Some(located) = find_any_section(content, section)
+        && located.section.level > 2
+    {
+        return append_to_block(content, section, &entries.join("\n"));
+    }
+    let mut updated = content.to_owned();
     for entry in entries {
         let line = if entry.starts_with("- ") || entry.starts_with("* ") {
             entry.to_owned()
@@ -790,7 +899,7 @@ pub(crate) fn update_command(
     event_log: Option<&EventLog>,
 ) -> Result<()> {
     let started = Instant::now();
-    let (kind_name, domain, relative, path, outcome) = match args.command {
+    let (kind_name, domain, relative, path, mut outcome) = match args.command {
         UpdateCommand::Memory {
             domain,
             topic,
@@ -1008,7 +1117,12 @@ pub(crate) fn update_command(
         bail!("update did nothing: pass --section, --add-dep/--remove-dep, or metadata flags");
     }
     if outcome.content != fs::read_to_string(&path).unwrap_or_default() {
-        write_file(&path, &outcome.content)?;
+        let previous = fs::read_to_string(&path).unwrap_or_default();
+        let mut guard_notes = outcome.notes.clone();
+        let content = guard_update_content(config, &previous, &outcome.content, &mut guard_notes)?;
+        write_file(&path, &content)?;
+        outcome.content = content;
+        outcome.notes = guard_notes;
     }
     let index_outcome = maybe_rebuild_index(root, config)?;
     let manifest = read_manifest(&root.join(&config.manifest_path))?;
@@ -1127,6 +1241,34 @@ mod tests {
             message.contains("--replace") && message.contains("--expected-hash"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn nested_block_append_keeps_sibling_blocks_untouched() {
+        let doc = "# T\n\n## 事实\n\nalpha\n\n### 约束\n\none\n\n### 依据\n\ntwo\n";
+        let updated =
+            append_to_section_body(KnowledgeKind::MemoryStableFact, doc, "约束", "- 新的约束")
+                .unwrap();
+        assert!(updated.contains("### 约束\n\none\n- 新的约束"), "{updated}");
+        assert!(updated.contains("### 依据\n\ntwo"), "{updated}");
+        assert!(updated.contains("## 事实\n\nalpha"), "{updated}");
+    }
+
+    #[test]
+    fn nested_block_append_accepts_the_full_heading_path() {
+        let doc = "# T\n\n## 事实\n\nalpha\n\n### 约束\n\none\n\n### 依据\n\ntwo\n";
+        let updated = append_to_section_body(
+            KnowledgeKind::MemoryStableFact,
+            doc,
+            "T > 事实 > 约束",
+            "补充一条约束",
+        )
+        .unwrap();
+        assert!(
+            updated.contains("### 约束\n\none\n补充一条约束"),
+            "{updated}"
+        );
+        assert!(updated.contains("### 依据\n\ntwo"), "{updated}");
     }
 
     #[test]

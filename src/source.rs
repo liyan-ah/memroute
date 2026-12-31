@@ -37,6 +37,20 @@ impl IndexPatterns {
         self.allow.iter().any(|matcher| matcher.is_match(path))
             && !self.deny.iter().any(|matcher| matcher.is_match(path))
     }
+
+    /// Whether an allow pattern can match anything inside a directory.
+    ///
+    /// A directory that no allow pattern can reach is skipped during the
+    /// walk: the allow list then decides both what is indexed and what is
+    /// traversed, instead of only what is indexed.
+    fn could_contain(&self, directory: &str) -> bool {
+        if directory.is_empty() {
+            return true;
+        }
+        self.allow
+            .iter()
+            .any(|matcher| matcher.could_contain(directory))
+    }
 }
 
 /// Allow-list matcher for a single index path pattern.
@@ -78,6 +92,25 @@ impl PatternMatcher {
             },
             |regex| regex.is_match(path),
         )
+    }
+
+    /// Whether this pattern can match something inside a directory.
+    ///
+    /// A plain pattern matches the path itself or a descendant, so a
+    /// directory is worth walking when the pattern names it, sits below it, or
+    /// the directory is a prefix of it. A glob pattern is matched per file, so
+    /// every directory below it is kept.
+    fn could_contain(&self, directory: &str) -> bool {
+        if self.regex.is_some() {
+            return true;
+        }
+        let Some(prefix) = self.prefix.as_ref() else {
+            return true;
+        };
+        let trimmed = prefix.trim_end_matches('/');
+        directory == trimmed
+            || directory.starts_with(&format!("{trimmed}/"))
+            || trimmed.starts_with(&format!("{directory}/"))
     }
 }
 
@@ -177,6 +210,24 @@ pub(crate) fn collect_sources(root: &Path, config: &Config) -> Result<Vec<PathBu
         let patterns = compile_index_patterns(&domain.index_patterns)?;
         for entry in WalkDir::new(&domain_root)
             .into_iter()
+            // Prune ignored directories instead of walking them and dropping
+            // their files afterwards: a workspace with large task output
+            // directories pays for every entry it visits.
+            .filter_entry(|entry| {
+                if !entry.file_type().is_dir() {
+                    return true;
+                }
+                let relative = relative_path(&domain_root, entry.path()).unwrap_or_default();
+                if ignored
+                    .iter()
+                    .any(|ignored_path| is_ignored_directory(&relative, ignored_path))
+                {
+                    return false;
+                }
+                // The allow list also decides what is traversed: a directory no
+                // allow pattern can reach holds nothing indexable.
+                patterns.could_contain(&relative)
+            })
             .filter_map(Result::ok)
         {
             if !entry.file_type().is_file() || !is_markdown(entry.path()) {
@@ -202,26 +253,82 @@ pub(crate) fn collect_sources(root: &Path, config: &Config) -> Result<Vec<PathBu
     Ok(sources)
 }
 
+/// Whether a directory subtree can be skipped during the walk.
+///
+/// The rule mirrors [`policy_kernel::path::path_matches_ignore`]: an ignored
+/// name matches a directory of that name at any depth, and an ignored path
+/// matches the directory itself.
+fn is_ignored_directory(directory: &str, ignored: &str) -> bool {
+    directory == ignored
+        || directory.starts_with(&format!("{ignored}/"))
+        || directory.ends_with(&format!("/{ignored}"))
+}
+
 /// Whole-file hash and size of every source, keyed by workspace-relative path.
 ///
 /// The section map is not filled here (it needs the chunks); `SourceEntry`
 /// entries built by `source_entries` carry it.
+/// Hash one source file.
+fn hash_source(root: &Path, path: &Path) -> Result<(String, SourceEntry)> {
+    let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let entry = SourceEntry {
+        sha256: content_hash(&String::from_utf8_lossy(&bytes)),
+        bytes: bytes.len() as u64,
+        sections: BTreeMap::new(),
+    };
+    Ok((relative_path(root, path)?, entry))
+}
+
+/// Whole-file hash and size of every source, keyed by workspace-relative path.
+///
+/// The cost of this pass is per-file open/read latency, not hashing or
+/// bandwidth, so the files are hashed on a few threads: the same bytes are read
+/// and the same hashes are produced, only the IO waits overlap.
 pub(crate) fn source_hashes(
     root: &Path,
     sources: &[PathBuf],
 ) -> Result<BTreeMap<String, SourceEntry>> {
-    sources
-        .iter()
-        .map(|path| {
-            let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
-            let entry = SourceEntry {
-                sha256: content_hash(&String::from_utf8_lossy(&bytes)),
-                bytes: bytes.len() as u64,
-                sections: BTreeMap::new(),
-            };
-            Ok((relative_path(root, path)?, entry))
-        })
-        .collect()
+    let workers = hashing_workers(sources.len());
+    if workers == 1 {
+        return sources.iter().map(|path| hash_source(root, path)).collect();
+    }
+    let chunk = sources.len().div_ceil(workers);
+    let mut entries: Vec<(String, SourceEntry)> = Vec::with_capacity(sources.len());
+    let mut failure = None;
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for slice in sources.chunks(chunk) {
+            handles.push(scope.spawn(move || {
+                slice
+                    .iter()
+                    .map(|path| hash_source(root, path))
+                    .collect::<Result<Vec<_>>>()
+            }));
+        }
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(results)) => entries.extend(results),
+                Ok(Err(error)) => failure = Some(error),
+                Err(_) => failure = Some(anyhow::anyhow!("source hashing worker panicked")),
+            }
+        }
+    });
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    Ok(entries.into_iter().collect())
+}
+
+/// Number of threads used to hash the sources.
+///
+/// The pass is IO-latency bound, so a small pool already pays off; the cap
+/// keeps a workspace with thousands of files from opening an unbounded number
+/// of file handles at once.
+fn hashing_workers(sources: usize) -> usize {
+    if sources < 64 {
+        return 1;
+    }
+    std::thread::available_parallelism().map_or(1, |parallelism| parallelism.get().clamp(1, 8))
 }
 
 /// Section body hashes of one parsed file, keyed by chunk heading path.
@@ -650,7 +757,8 @@ pub(crate) fn extract_urls(content: &str) -> Vec<String> {
 }
 
 pub(crate) fn extract_markdown_paths(content: &str) -> Vec<String> {
-    let path = Regex::new(r"`((?:memory|tasks)/[^`\s]+?\.md)`").expect("valid markdown path regex");
+    let path = Regex::new(r"`((?:memory|tasks|plans|reference)/[^`\s]+?\.md)`")
+        .expect("valid markdown path regex");
     path.captures_iter(content)
         .map(|captures| normalize_reference_path(&captures[1]))
         .collect::<BTreeSet<_>>()
@@ -671,6 +779,40 @@ mod tests {
         let headings = markdown_headings(&lines);
         assert_eq!(headings.len(), 2);
         assert_eq!(headings[1].title, "Two");
+    }
+
+    #[test]
+    fn allow_patterns_decide_what_is_traversed() {
+        let patterns = compile_index_patterns(&[
+            "AGENTS.md".to_owned(),
+            "memory/".to_owned(),
+            "tasks/".to_owned(),
+        ])
+        .unwrap();
+        // Directories the allow list can reach are walked.
+        assert!(patterns.could_contain("memory"));
+        assert!(patterns.could_contain("memory/notes"));
+        assert!(patterns.could_contain("tasks/2026"));
+        // A directory no allow pattern can reach is skipped.
+        assert!(!patterns.could_contain("scripts"));
+        assert!(!patterns.could_contain("scripts/tools"));
+        assert!(!patterns.could_contain("memory-backup"));
+        // The domain root itself is always walked.
+        assert!(patterns.could_contain(""));
+    }
+
+    #[test]
+    fn glob_patterns_keep_every_directory_below_them() {
+        let patterns = compile_index_patterns(&["tasks/*/notes.md".to_owned()]).unwrap();
+        assert!(patterns.could_contain("scripts"));
+    }
+
+    #[test]
+    fn ignored_directory_names_match_at_any_depth() {
+        assert!(is_ignored_directory("tasks/2026/runs", "runs"));
+        assert!(is_ignored_directory("runs", "runs"));
+        assert!(is_ignored_directory("memory/data", "data"));
+        assert!(!is_ignored_directory("memory/runsome", "runs"));
     }
 
     #[test]

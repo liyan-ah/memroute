@@ -25,26 +25,26 @@ use crate::{config::Config, source::Chunk, util::content_hash, vocab::Vocab};
 
 #[derive(Clone)]
 pub(crate) struct Fields {
-    id: Field,
-    domain: Field,
-    kind: Field,
-    path: Field,
-    section: Field,
-    heading_path: Field,
-    line_start: Field,
-    line_end: Field,
-    title: Field,
-    body: Field,
-    title_cjk: Field,
-    body_cjk: Field,
-    heading_path_cjk: Field,
-    entities: Field,
-    entity_terms: Field,
-    environment: Field,
-    lifecycle: Field,
-    source_urls: Field,
-    verified_at: Field,
-    canonical_ref: Field,
+    pub(crate) id: Field,
+    pub(crate) domain: Field,
+    pub(crate) kind: Field,
+    pub(crate) path: Field,
+    pub(crate) section: Field,
+    pub(crate) heading_path: Field,
+    pub(crate) line_start: Field,
+    pub(crate) line_end: Field,
+    pub(crate) title: Field,
+    pub(crate) body: Field,
+    pub(crate) title_cjk: Field,
+    pub(crate) body_cjk: Field,
+    pub(crate) heading_path_cjk: Field,
+    pub(crate) entities: Field,
+    pub(crate) entity_terms: Field,
+    pub(crate) environment: Field,
+    pub(crate) lifecycle: Field,
+    pub(crate) source_urls: Field,
+    pub(crate) verified_at: Field,
+    pub(crate) canonical_ref: Field,
 }
 
 impl Fields {
@@ -205,6 +205,12 @@ pub(crate) struct SearchResult {
     pub(crate) canonical_ref: Option<String>,
     /// SHA-256 of the section body; content-addressed evidence for snapshots.
     pub(crate) content_hash: String,
+    /// Number of dependency declarations that point at this section's document.
+    #[serde(default)]
+    pub(crate) citations: usize,
+    /// Names of the recall arms that returned this candidate.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) recall_arms: Vec<String>,
     /// Section excerpt; omitted in navigation-only output modes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) excerpt: Option<String>,
@@ -451,6 +457,38 @@ pub(crate) fn search_scoped(
         .reader_builder()
         .reload_policy(ReloadPolicy::OnCommitWithDelay)
         .try_into()?;
+    search_scoped_with(
+        &reader,
+        index,
+        fields,
+        query_text,
+        domains,
+        kinds,
+        entities,
+        environment,
+        limit,
+        vocab,
+    )
+}
+
+/// Run a scoped search on an existing reader.
+///
+/// Reusing one reader across several queries matters: opening a reader loads
+/// the segment readers, and a multi-arm recall would otherwise pay that cost
+/// once per query.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn search_scoped_with(
+    reader: &IndexReader,
+    index: &Index,
+    fields: &Fields,
+    query_text: &str,
+    domains: &[String],
+    kinds: &[String],
+    entities: &[String],
+    environment: Option<&str>,
+    limit: usize,
+    vocab: Option<&Vocab>,
+) -> Result<Vec<SearchResult>> {
     let query = build_query(
         index,
         fields,
@@ -461,7 +499,7 @@ pub(crate) fn search_scoped(
         environment,
         vocab,
     );
-    execute_search(&reader, fields, query.as_ref(), limit)
+    execute_search(reader, fields, query.as_ref(), limit)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -646,6 +684,8 @@ pub(crate) fn document_to_result(
         verified_at: optional_text(document, fields.verified_at),
         canonical_ref: optional_text(document, fields.canonical_ref),
         content_hash: content_hash(&body),
+        citations: 0,
+        recall_arms: Vec::new(),
         excerpt: Some(excerpt(&body, 280)),
     })
 }
@@ -685,6 +725,42 @@ pub(crate) fn all_documents(index: &Index, fields: &Fields) -> Result<Vec<Search
     execute_search(&reader, fields, &AllQuery, 100_000)
 }
 
+/// One indexed section with its full body.
+///
+/// [`SearchResult`] carries only a short excerpt, so a check that needs the
+/// whole body (near-duplicate detection) reads the sections through this type.
+#[derive(Debug, Clone)]
+pub(crate) struct IndexedSection {
+    pub(crate) domain: String,
+    pub(crate) kind: String,
+    pub(crate) path: String,
+    pub(crate) heading_path: String,
+    pub(crate) body: String,
+}
+
+/// Every indexed section with its full body.
+pub(crate) fn all_sections(index: &Index, fields: &Fields) -> Result<Vec<IndexedSection>> {
+    let reader = index
+        .reader_builder()
+        .reload_policy(ReloadPolicy::OnCommitWithDelay)
+        .try_into()?;
+    let searcher = reader.searcher();
+    let documents = searcher.search(&AllQuery, &TopDocs::with_limit(100_000))?;
+    documents
+        .into_iter()
+        .map(|(_score, address)| {
+            let document: TantivyDocument = searcher.doc(address)?;
+            Ok(IndexedSection {
+                domain: first_text(&document, fields.domain)?,
+                kind: first_text(&document, fields.kind)?,
+                path: first_text(&document, fields.path)?,
+                heading_path: first_text(&document, fields.heading_path)?,
+                body: first_text(&document, fields.body)?,
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn search_exact_path(
     index: &Index,
     fields: &Fields,
@@ -696,6 +772,17 @@ pub(crate) fn search_exact_path(
         .reader_builder()
         .reload_policy(ReloadPolicy::OnCommitWithDelay)
         .try_into()?;
+    search_exact_path_with(&reader, fields, domain, path, limit)
+}
+
+/// Read the sections of one document on an existing reader.
+pub(crate) fn search_exact_path_with(
+    reader: &IndexReader,
+    fields: &Fields,
+    domain: Option<&str>,
+    path: &str,
+    limit: usize,
+) -> Result<Vec<SearchResult>> {
     let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(
         Occur::Must,
         Box::new(TermQuery::new(
@@ -712,7 +799,7 @@ pub(crate) fn search_exact_path(
             )),
         ));
     }
-    execute_search(&reader, fields, &BooleanQuery::from(clauses), limit)
+    execute_search(reader, fields, &BooleanQuery::from(clauses), limit)
 }
 
 #[cfg(test)]

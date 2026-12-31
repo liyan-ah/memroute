@@ -40,6 +40,55 @@ pub(crate) struct AuditOutput {
     fingerprints: Option<FingerprintAuditReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     knowledge_health: Option<crate::knowledge_health::KnowledgeHealthReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duplicates: Option<DuplicateAuditReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    secrets: Option<SecretAuditReport>,
+}
+
+/// Result of comparing indexed sections for near-duplicate content.
+#[derive(Debug, Serialize)]
+pub(crate) struct DuplicateAuditReport {
+    scanned_sections: usize,
+    threshold: f64,
+    pairs: Vec<DuplicatePairReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+}
+
+/// One near-duplicate pair.
+#[derive(Debug, Serialize)]
+pub(crate) struct DuplicatePairReport {
+    left: DuplicateSide,
+    right: DuplicateSide,
+    similarity: f64,
+}
+
+/// One side of a near-duplicate pair.
+#[derive(Debug, Serialize)]
+pub(crate) struct DuplicateSide {
+    domain: String,
+    path: String,
+    heading_path: String,
+    kind: String,
+}
+
+/// Result of scanning indexed files for credential-shaped values.
+#[derive(Debug, Serialize)]
+pub(crate) struct SecretAuditReport {
+    scanned_files: usize,
+    credentials: Vec<SecretIssue>,
+    personal_data: Vec<SecretIssue>,
+}
+
+/// One sensitive value found in an indexed file.
+#[derive(Debug, Serialize)]
+pub(crate) struct SecretIssue {
+    domain: String,
+    source_path: String,
+    line: usize,
+    kind: String,
+    severity: String,
 }
 
 /// Result of validating inline `@sha256:<hex>` fingerprints on `## 依赖`
@@ -87,6 +136,96 @@ pub(crate) struct RefIssue {
 }
 
 pub(crate) const REF_TTL_DAYS: i64 = 90;
+
+/// Compare the indexed sections and report the pairs that state the same
+/// content.
+///
+/// `MemRoute` never merges sections on its own: the report names the pairs so a
+/// human can decide whether one of them should be deleted or cross-linked.
+pub(crate) fn audit_duplicates(
+    index: &tantivy::Index,
+    fields: &Fields,
+) -> Result<DuplicateAuditReport> {
+    let sections = crate::search::all_sections(index, fields)?;
+    let fingerprints = sections
+        .iter()
+        .map(|section| crate::duplicates::SectionFingerprint {
+            domain: section.domain.clone(),
+            path: section.path.clone(),
+            heading_path: section.heading_path.clone(),
+            kind: section.kind.clone(),
+            body: section.body.clone(),
+        })
+        .collect::<Vec<_>>();
+    let pairs = crate::duplicates::find_near_duplicates(
+        &fingerprints,
+        crate::duplicates::DEFAULT_THRESHOLD,
+        50,
+    );
+    let report = DuplicateAuditReport {
+        scanned_sections: sections.len(),
+        threshold: crate::duplicates::DEFAULT_THRESHOLD,
+        pairs: pairs
+            .into_iter()
+            .map(|pair| DuplicatePairReport {
+                left: DuplicateSide {
+                    domain: pair.left.domain,
+                    path: pair.left.path,
+                    heading_path: pair.left.heading_path,
+                    kind: pair.left.kind,
+                },
+                right: DuplicateSide {
+                    domain: pair.right.domain,
+                    path: pair.right.path,
+                    heading_path: pair.right.heading_path,
+                    kind: pair.right.kind,
+                },
+                similarity: pair.similarity,
+            })
+            .collect(),
+        note: Some(
+            "Near-duplicate sections are reported, never merged: decide whether to delete one, \
+             cross-link them, or keep both."
+                .to_owned(),
+        ),
+    };
+    Ok(report)
+}
+
+/// Scan the indexed files for credential-shaped values and personal data.
+pub(crate) fn audit_secrets(root: &Path, config: &Config) -> Result<SecretAuditReport> {
+    let sources = collect_sources(root, config)?;
+    let mut credentials = Vec::new();
+    let mut personal_data = Vec::new();
+    for source in &sources {
+        let Ok(domain) = domain_for_path(root, config, source) else {
+            continue;
+        };
+        let relative = relative_path(root.join(&domain.path), source).unwrap_or_default();
+        let content = fs::read_to_string(source).unwrap_or_default();
+        for finding in crate::secret_scan::scan(&content) {
+            let issue = SecretIssue {
+                domain: domain.name.clone(),
+                source_path: relative.clone(),
+                line: finding.line,
+                kind: finding.kind.to_owned(),
+                severity: match finding.severity {
+                    crate::secret_scan::Severity::Credential => "credential".to_owned(),
+                    crate::secret_scan::Severity::PersonalData => "personal_data".to_owned(),
+                },
+            };
+            match finding.severity {
+                crate::secret_scan::Severity::Credential => credentials.push(issue),
+                crate::secret_scan::Severity::PersonalData => personal_data.push(issue),
+            }
+        }
+    }
+    Ok(SecretAuditReport {
+        scanned_files: sources.len(),
+        credentials,
+        personal_data,
+    })
+}
 
 pub(crate) fn audit_references(root: &Path, config: &Config, deep: bool) -> Result<RefAuditReport> {
     let sources = collect_sources(root, config)?;
@@ -355,6 +494,16 @@ pub(crate) fn audit_command(
     } else {
         None
     };
+    let duplicates = if args.duplicates {
+        Some(audit_duplicates(&index, &fields)?)
+    } else {
+        None
+    };
+    let secrets = if args.secrets {
+        Some(audit_secrets(root, config)?)
+    } else {
+        None
+    };
     let fingerprint_failure = fingerprints
         .as_ref()
         .is_some_and(|report| !report.is_clean());
@@ -369,6 +518,8 @@ pub(crate) fn audit_command(
         references,
         fingerprints,
         knowledge_health,
+        duplicates,
+        secrets,
     };
     let manifest = read_manifest(&root.join(&config.manifest_path))?;
     emit_command_invocation(

@@ -58,7 +58,7 @@ description: 初始化 Agent domain，建立知识分层、任务空间和 MemRo
 
 1. 确认 workspace 根目录、domain 名称、初始任务、环境、风险边界和允许的跨 domain 关系；信息缺失时询问用户。
 2. 创建每个 domain 的 `memory/`、`tasks/`、`plans/`、`reference/`、`scripts/`，以及初始任务的同名 `tasks/<task-name>/`、`scripts/<task-name>/`。
-3. 创建简短的 `AGENTS.md`（可参照本 skill 的 `templates/AGENTS.md.tmpl` 骨架起草后按实际裁剪；骨架只给结构与意图，细则与验收标准以本文件为准），其中至少包含以下九个二级标题，表头逐字一致，不得改名或合并：
+3. 创建简短的 `AGENTS.md`（九个二级标题的结构与意图在本文件下文给出，细则与验收标准以本文件为准），其中至少包含以下九个二级标题，表头逐字一致，不得改名或合并：
 
    | 必需二级标题 | 内容要求 |
    |---|---|
@@ -91,7 +91,27 @@ description: 初始化 Agent domain，建立知识分层、任务空间和 MemRo
 ```toml
 index_dir = ".memroute/index"
 manifest_path = ".memroute/manifest.json"
-ignore_paths = ["backups", "generated", "data", ".memroute", ".git"]
+links_path = ".memroute/links.json"
+# 目录名命中即在遍历时被剪枝：任务产出目录（runs/、artifacts/、stdout/ 等）应列在这里，
+# 否则每次 index/status/audit 都要遍历它们。
+ignore_paths = ["backups", "generated", "data", ".memroute", ".git", "runs", "artifacts", "stdout"]
+
+# 知识文件中的凭据形态值：block（默认）/ redact / warn / off。
+secret_scan = "block"
+
+# 混合排序权重（只影响相近候选的次序；知识类型的先后由策略固定，不可配置）。
+[ranking]
+rrf_k = 60
+recency_half_life_days = 365
+recency_max_boost = 0.25
+citation_max_boost = 0.05
+domain_preference = 0.9
+
+[ranking.arm_weights]
+text = 1.0
+exact = 0.9
+navigation = 0.9
+link = 0.6
 
 [[domain]]
 name = "example-domain"
@@ -133,9 +153,12 @@ cargo install --path <memroute-repository> --force
 - `memroute finish-task --domain <ws> --task <t> --json`：任务收口报告（未关闭批次、review 候选、feedback 覆盖率）。
 - `memroute prompt --domain <ws> --task <t>`：输出可直接注入 Agent system prompt 的片段（L0 规则 + 目标 + 依赖 + 已加载知识 + 操作规则）。
 - `memroute route ... --excerpt none`：导航模式，仅返回路径/标题/行号/指纹，不返回 excerpt，节省上下文 token；route 输出中的 `recall` 字段给出实体/词条覆盖率，低于 100% 时用 `list` 兜底。
-- `memroute mcp`：以 stdio JSON-RPC 运行 MCP server，是**优先的 Agent 使用方式**；工具面覆盖全部 CLI 能力（12 个读/反馈工具 + 1 个 `write` 工具），详见下段。CLI 仍可用于脚本与自动化。
+- `memroute mcp`：以 stdio JSON-RPC 运行 MCP server，是**优先的 Agent 使用方式**；工具面覆盖全部 CLI 能力（13 个读/反馈工具 + 1 个 `write` 工具），详见下段。CLI 仍可用于脚本与自动化。
 - `memroute session begin --domain <ws> --task <t>` / `session end --session <id>` / `session list`：管理任务会话；`route --session <id>` 记录请求，`feedback --session <id> --outcome <outcome>` 一次回填会话内所有未反馈的路由。
 - `memroute gaps [--domain <ws>]`：汇总 `needs-ref` 反馈为知识缺口，便于定向补充 Ref 或已确认知识。
+- `route` 的排序是**混合排序**：四个召回臂（关键词/标识符/知识导航/链接图）先按 RRF（Reciprocal Rank Fusion，倒数排名融合，`score = Σ 1/(k + rank)`，只取决于各臂的名次、不取决于分数量纲）融合，再按知识类型、所属域、核验新鲜度与被引用次数加权；`[ranking]` 配置段可调后者的权重，`[ranking.arm_weights]` 可调四个召回臂在融合中的权重（link 臂只指向关联知识，权重最低但仍会补充候选），`route` 输出的 `ranking` 字段会回显本次生效的权重。上下文预算按"知识优先"填充：L1 先占位，L2 有候选时保留一席，避免关联的任务记录把被指向的知识挤出上下文；--limit 是上下文预算而非检索深度，每个召回臂会取更深的候选池（下限 64）。
+- `memroute eval --cases <path>`：跑检索回归用例并给出命中率；用例是 JSON 数组，每项含 `query`、可选 `domain`/`limit` 与 `expect`（`domain/path#章节` 或 `domain/path`）。有用例未命中时退出码为 2，用于在改动召回逻辑后做回归确认。
+- `memroute audit --duplicates [--json]`：报告内容高度重合的章节对（只报告，不合并），用于清理重复知识；`--secrets` 报告已落盘文件中的凭据形态值与个人数据。
 
 **优先以 MCP 使用 memroute**：把 memroute 注册到 Agent 框架的 MCP 配置（stdio；`--root` 是全局参数，须置于 `mcp` 之前；框架通常需要绝对路径或可用的 `PATH` 解析）。多个 workspace 并存时可省略 `--root`，改为 `args: ["mcp"]` 并把框架启动该扩展的工作目录（cwd）设为目标 workspace 或其子目录，memroute 会从 cwd 向上发现最近的 `memroute.toml`：
 
@@ -147,7 +170,7 @@ cargo install --path <memroute-repository> --force
 }
 ```
 
-MCP 工具面覆盖全部 CLI 能力：12 个读/反馈工具（`route`、`list`、`status`、`task-context`、`finish-task`、`prompt`、`feedback`、`audit`、`analyze`、`review`、`impact`、`gaps`）+ 1 个 `write` 工具（`op`: `create`|`update`|`delete`|`batch`|`index`|`vocab`|`plan`|`session`）。工具自动发现、参数受 schema 约束、失败返回结构化诊断；成功响应的 `content` 带摘要与可读正文（客户端只显示 `content` 时也能直接读取结果），`structuredContent` 保留全量 JSON 供程序化使用（`MEMROUTE_MCP_CONTENT=summary` 可恢复仅摘要）；工具面与 CLI 同源、不会漂移。写操作同样受治理（`update --replace` 需 `expected_hash`，`delete` 需显式 `dry_run` 或 `yes`）。本 skill 继续承担治理层（何时检索、如何判定 outcome、高风险核验、任务收口）。`feedback` 依赖本地事件日志，保持默认开启（`--event-log off` 会禁用 feedback）。
+MCP 工具面覆盖全部 CLI 能力：13 个读/反馈工具（`route`、`list`、`status`、`task-context`、`finish-task`、`prompt`、`feedback`、`audit`、`analyze`、`review`、`impact`、`gaps`、`eval`）+ 1 个 `write` 工具（`op`: `create`|`update`|`delete`|`batch`|`index`|`vocab`|`plan`|`session`）。工具自动发现、参数受 schema 约束、失败返回结构化诊断；成功响应的 `content` 带摘要与可读正文（客户端只显示 `content` 时也能直接读取结果），`structuredContent` 保留全量 JSON 供程序化使用（`MEMROUTE_MCP_CONTENT=summary` 可恢复仅摘要）；工具面与 CLI 同源、不会漂移。写操作同样受治理（`update --replace` 需 `expected_hash`，`delete` 需显式 `dry_run` 或 `yes`）。本 skill 继续承担治理层（何时检索、如何判定 outcome、高风险核验、任务收口）。`feedback` 依赖本地事件日志，保持默认开启（`--event-log off` 会禁用 feedback）。
 
 知识写法建议：每个章节尽量自包含（一个段落能独立说明一个事实或步骤），避免跨章节的长指代；这样标题级 excerpt 与 `--excerpt none` 导航后回读原文都能获得完整语义。
 

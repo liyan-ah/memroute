@@ -7,11 +7,15 @@ mod cli;
 mod commands;
 mod config;
 mod dependency;
+mod duplicates;
 mod error;
 mod events;
 mod knowledge_health;
+mod links;
 mod manifest;
+mod recall;
 mod search;
+mod secret_scan;
 mod section;
 mod source;
 mod template;
@@ -56,7 +60,7 @@ fn run(cli: Cli) -> Result<()> {
             commands::index::index_command(&root, &config, args, event_log.as_ref())
         }
         Command::Route(args) => {
-            commands::route::route_command(&root, &config, args, event_log.as_ref())
+            commands::route::route_command(&root, &config, &args, event_log.as_ref())
         }
         Command::List(args) => {
             commands::list::list_command(&root, &config, &args, event_log.as_ref())
@@ -95,6 +99,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Analyze(args) => {
             commands::analyze::analyze_command(&config, &args, event_log.as_ref())
         }
+        Command::Eval(args) => commands::eval::eval_command(&root, &config, &args),
         Command::Vocab(args) => commands::vocab::vocab_command(&root, &config, args),
         Command::Plan(args) => commands::plan::plan_command(&root, &config, args),
         Command::Create(args) => {

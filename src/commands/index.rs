@@ -98,7 +98,7 @@ fn parse_chunks(root: &Path, config: &Config, source: &Path, vocab: &Vocab) -> R
 /// whose body hash matches the manifest keep their documents, and only
 /// sections that are new or changed (plus any section whose indexed document
 /// is missing) are added.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn apply_incremental(
     root: &Path,
     config: &Config,
@@ -136,7 +136,21 @@ fn apply_incremental(
         }
     }
     let index = open_index(root, config)?;
-    let existing_sections = indexed_sections(&index)?;
+    // The manifest already records which sections were indexed, so the diff
+    // does not have to fetch every document from the index. The index is only
+    // scanned when its document count disagrees with the manifest, which means
+    // the two are out of sync and the index cannot be trusted for the diff.
+    let manifest_docs: usize = existing_manifest
+        .sources
+        .values()
+        .map(|entry| entry.sections.len())
+        .sum();
+    let indexed_docs = usize::try_from(index.reader()?.searcher().num_docs()).unwrap_or_default();
+    let existing_sections = if indexed_docs == manifest_docs {
+        manifest_sections(existing_manifest)
+    } else {
+        indexed_sections(&index)?
+    };
     let mut update = SectionUpdate::default();
     let mut manifest_sources = source_hashes.clone();
     let mut added_chunks = 0usize;
@@ -224,6 +238,21 @@ fn document_prefix(manifest_key: &str) -> String {
         .map_or_else(|| manifest_key.to_owned(), |(_, rest)| rest.to_owned())
 }
 
+/// The sections the manifest recorded as indexed, keyed by
+/// `(domain-relative path, heading path)`.
+fn manifest_sections(manifest: &Manifest) -> BTreeMap<(String, String), String> {
+    let mut sections = BTreeMap::new();
+    for (manifest_key, entry) in &manifest.sources {
+        let Some((_domain, relative)) = manifest_key.split_once('/') else {
+            continue;
+        };
+        for (heading, hash) in &entry.sections {
+            sections.insert((relative.to_owned(), heading.clone()), hash.clone());
+        }
+    }
+    sections
+}
+
 /// `(document path, heading path) -> body hash` for every document currently in
 /// the index. Used to tell whether an unchanged section still has documents.
 fn indexed_sections(index: &tantivy::Index) -> Result<BTreeMap<(String, String), String>> {
@@ -264,6 +293,11 @@ pub(crate) fn rebuild_index(root: &Path, config: &Config, force: bool) -> Result
         && existing_manifest.dictionaries.as_ref() == Some(&dictionaries)
         && index_present
     {
+        // The graph is derived from the sources, so it only needs a rebuild
+        // when a source changed (handled below) or when the file is missing.
+        if !root.join(&config.links_path).is_file() {
+            refresh_links(root, config, &sources)?;
+        }
         return Ok(IndexOutcome {
             status: "current",
             sources: sources.len(),
@@ -282,7 +316,7 @@ pub(crate) fn rebuild_index(root: &Path, config: &Config, force: bool) -> Result
         && existing_manifest.dictionaries.as_ref() == Some(&dictionaries);
 
     if incremental {
-        return apply_incremental(
+        let outcome = apply_incremental(
             root,
             config,
             &sources,
@@ -291,7 +325,9 @@ pub(crate) fn rebuild_index(root: &Path, config: &Config, force: bool) -> Result
             &source_hashes,
             schema,
             dictionaries,
-        );
+        )?;
+        refresh_links(root, config, &sources)?;
+        return Ok(outcome);
     }
 
     let mut chunks = Vec::new();
@@ -337,12 +373,24 @@ pub(crate) fn rebuild_index(root: &Path, config: &Config, force: bool) -> Result
         schema: Some(schema),
     };
     write_manifest(&manifest_path, &manifest)?;
+    refresh_links(root, config, &sources)?;
     Ok(IndexOutcome {
         status: "rebuilt",
         sources: sources.len(),
         chunks: chunks.len(),
         changed: sources.len(),
     })
+}
+
+/// Rebuild the derived link graph from the dependency declarations and path
+/// mentions of every source file.
+///
+/// The graph is written on every index run because a dependency declaration or
+/// a path mention can appear in any file, so an incremental update can change
+/// the citation count of a file it did not touch.
+fn refresh_links(root: &Path, config: &Config, sources: &[PathBuf]) -> Result<()> {
+    let graph = crate::links::build(root, config, sources);
+    crate::links::write(&root.join(&config.links_path), &graph)
 }
 
 /// Remove a temporary index directory left behind by an interrupted rebuild.

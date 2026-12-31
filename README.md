@@ -19,6 +19,7 @@
 - [Workspace layout](#workspace-layout)
 - [Configuration](#configuration)
 - [Commands](#commands)
+- [Ranking weights](#ranking-weights)
 - [MCP server (preferred entry point)](#mcp-server-preferred-entry-point)
 - [Agent Skill](#agent-skill)
 - [Safety and privacy](#safety-and-privacy)
@@ -36,7 +37,7 @@ MemRoute uses progressive context loading:
 | **L2** | Task records and scenario plans | `tasks/`, `plans/` |
 | **Ref** (formerly L3) | Original, mutable, or high-risk authorities | Source code, APIs, platform pages, live configuration, and operational systems |
 
-The CLI indexes Markdown in each enabled domain's `AGENTS.md`, `memory/`, `tasks/`, `plans/`, and `reference/` paths by default. Each domain's `index_patterns` selects what to index: a plain pattern allows the path itself or any descendant, a `!`-prefixed pattern denies it, and a file must match at least one allow pattern and no deny pattern (checked in order, so a later deny wins over an earlier allow). Globs (`*`, `?`) are supported and matched per file. It creates heading-level chunks and classifies them as:
+The CLI indexes Markdown in each enabled domain's `AGENTS.md`, `memory/`, `tasks/`, `plans/`, and `reference/` paths by default. Each domain's `index_patterns` selects what to index: a plain pattern allows the path itself or any descendant, a `!`-prefixed pattern denies it, and a file must match at least one allow pattern and no deny pattern (checked in order, so a later deny wins over an earlier allow). Globs (`*`, `?`) are supported and matched per file. The allow list also decides what is traversed: a directory no allow pattern can reach (`scripts/`, `.kube/`, generated output) is not walked at all. It creates heading-level chunks and classifies them as:
 
 - `route` — a row from the `## 知识导航` table in `AGENTS.md`.
 - `stable_fact` — reusable knowledge from `memory/`.
@@ -44,6 +45,17 @@ The CLI indexes Markdown in each enabled domain's `AGENTS.md`, `memory/`, `tasks
 - `task_experience` — task records under `tasks/`.
 - `plan` — scenario plans under `plans/`.
 - `external_authority` — a Ref verification entry derived from a source reference or knowledge-navigation boundary.
+
+A route answers four questions in parallel and fuses the answers with reciprocal rank fusion, so a section several questions agree on outranks a section one question ranks first:
+
+| Arm | Question | Source of truth |
+|---|---|---|
+| `text` | which sections mention the query words | Tantivy BM25, CJK n-grams, dictionary synonyms |
+| `exact` | which sections mention the query as an identifier | extracted entities and protected dictionary terms |
+| `navigation` | which L2 knowledge the domain navigation table points at | `## 知识导航` rows in `AGENTS.md` |
+| `link` | which knowledge is linked to the seed candidates | `## 依赖` declarations and the document paths a body mentions |
+
+The link arm and the citation count come from a derived link graph (`.memroute/links.json`) that `memroute index` rebuilds from every source: a declared dependency is a governed edge, a mentioned path is an informal one. Every candidate reports the arms that produced it (`recall_arms`) and how many documents point at it (`citations`), and its score combines the fused rank with the knowledge kind, the owning domain, the verification date, and the citation count.
 
 ## Requirements
 
@@ -132,7 +144,7 @@ Recommended ownership boundaries:
 | `plans/<scenario>/plan.md` | Scenario plans with `## 依赖` dependency declarations. |
 | `reference/` | External authority registries (Ref layer). |
 | `scripts/<task-name>/` | Scripts used only by that task. |
-| `.memroute/` | Generated index, event log, dictionaries, and plan state; never a source of truth. |
+| `.memroute/` | Generated index, manifest, link graph, event log, dictionaries, and plan state; never a source of truth. |
 
 ## Configuration
 
@@ -140,11 +152,16 @@ Create `<workspace-root>/memroute.toml` and register each domain explicitly:
 
 ```toml
 # Generated index and manifest locations, relative to this file.
-index_dir = ".memroute/index"
-manifest_path = ".memroute/manifest.json"
+index_dir = ".memroute/index"               # Tantivy index directory
+manifest_path = ".memroute/manifest.json"   # per-source hashes and the section table (incremental diff basis)
+links_path = ".memroute/links.json"         # link graph (## 依赖 declarations and body path mentions)
 
-# Paths excluded while scanning workspace Markdown.
-ignore_paths = ["backups", "generated", "data", ".memroute", ".git"]
+# Paths excluded while scanning workspace Markdown. A directory of that name is
+# pruned during the walk, so bulk task output never costs a directory entry.
+ignore_paths = ["backups", "generated", "data", ".memroute", ".git", "runs"]
+
+# Credential-shaped values in knowledge files: block (default), redact, warn, off.
+secret_scan = "block"
 
 [[domain]]
 name = "platform"
@@ -159,7 +176,9 @@ path = "data"
 enabled = true
 ```
 
-`index_patterns` defaults to `AGENTS.md`, `memory/`, `tasks/`, `plans/`, and `reference/` when omitted. `ignore_paths` still applies after the pattern allow/deny check.
+`index_patterns` defaults to `AGENTS.md`, `memory/`, `tasks/`, `plans/`, and `reference/` when omitted. The walk is pruned in two independent ways: a directory whose name matches an `ignore_paths` entry is skipped entirely, and a directory no allow pattern can reach is skipped too. Together they bound the traversal, while the allow/deny check bounds what is indexed: on a workspace that keeps large task output directories (`runs/`, `artifacts/`, `stdout/`) listing those names is the difference between an index build that takes seconds and one that takes minutes. Per domain, `preferd_memory_count` only raises a knowledge-health hint when `memory/` grows past it; it does not stop retrieval.
+
+`secret_scan` decides what happens when a knowledge write contains a credential-shaped value (an access key, a token, a private key, credentials in a URL): `block` (the default) refuses the write, `redact` stores `[REDACTED:<kind>]` instead of the value, `warn` reports it and writes anyway, and `off` disables the scan. Personal data (a phone number, an id number) is always reported, never rewritten.
 
 Also ignore the generated index in `<workspace-root>/.gitignore`:
 
@@ -185,17 +204,18 @@ All commands accept `--root <workspace-root>`. JSON output is intended for agent
 
 | Command | Purpose |
 |---|---|
-| `index [--force]` | Build or refresh the local index. Source hashes and dictionary fingerprints skip an unchanged domain unless `--force` is supplied. |
+| `index [--force]` | Build or refresh the local index. It picks one of three paths: `current` (nothing changed; walk plus hashing only), `updated` (an incremental update of the changed sources), or a full rebuild (schema or dictionary change, or `--force`). |
 | `route <query>... [--domain <name>]...` | Generate a bounded evidence plan (l1_context, l2_context, refs, dependencies, batches); `--lookup` switches to point lookup. |
 | `list [--domain <name>] [--detail] [--paths-only]` | List documents, section-level knowledge points, or plain paths. |
-| `audit [--refs] [--fingerprints] [--deep] [--feedback]` | Find broken knowledge-navigation references, unrouted memory files, and document-size warnings; `--refs` adds Ref integrity and freshness checks; `--fingerprints` validates inline `@sha256:<hex>` content fingerprints on every `## 依赖` declaration (exit code 2 when any is `CHANGED` or `BROKEN`); `--feedback` adds a read-only knowledge-health report derived from the feedback event log (sections rejected more often than used, stale-and-rejected sections, and stale sections never used). |
+| `audit [--refs] [--fingerprints] [--deep] [--feedback] [--duplicates] [--secrets]` | Find broken knowledge-navigation references, unrouted memory files, and document-size warnings; `--refs` adds Ref integrity and freshness checks; `--fingerprints` validates inline `@sha256:<hex>` content fingerprints on every `## 依赖` declaration (exit code 2 when any is `CHANGED` or `BROKEN`); `--feedback` adds a read-only knowledge-health report derived from the feedback event log (sections rejected more often than used, stale-and-rejected sections, and stale sections never used); `--duplicates` reports near-duplicate sections (reported, never merged); `--secrets` reports credential-shaped values and personal data found in indexed files. |
+| `eval --cases <path>` | Run retrieval regression cases against the current index and report the hit rate; a case is a JSON object with `query`, optional `domain` and `limit`, and `expect` (a list of `domain/path#heading` or `domain/path` entries); exits with code 2 when a case misses. |
 | `review --domain <name> --task <task-name>` | Suggest reusable conclusions from a task record; it never edits knowledge files. |
 | `impact <path>` | Show indexed chunks and likely navigation entries affected by a source path. |
 | `status` | Show build provenance (git sha, dirty flag, build time), workspace and domain layout, and index freshness. `--version` prints `version+sha`. |
 | `task-context --domain <name> --task <name>` | Assemble one-call context for a task: goal, resolved dependencies, loaded knowledge, batches. |
 | `finish-task --domain <name> --task <name>` | Task closeout report: open batches, promotion candidates, feedback coverage. |
 | `prompt --domain <name> --task <name>` | Print a prompt fragment (L0 rules, goal, dependencies, loaded knowledge, operating rules) for injecting into an agent session. |
-| `mcp` | Run the stdio MCP server, the preferred agent entry point; its 13 tools mirror the whole CLI (writes via the `write` tool). |
+| `mcp` | Run the stdio MCP server, the preferred agent entry point; its 14 tools mirror the whole CLI (writes via the `write` tool). |
 | `session begin/end/list` | Manage agent task sessions; `route --session` records requests, `feedback --session --outcome` closes them out, `session end` reports coverage. |
 | `gaps [--domain <name>]` | Summarize `needs-ref` feedback as knowledge gaps to fill. |
 | `feedback --request-id <id> --chunk <ref>... --outcome <outcome>` | Record how routed candidates were used; requires the local event log. |
@@ -218,9 +238,36 @@ memroute --root "$WORKSPACE_ROOT" index
 memroute --root "$WORKSPACE_ROOT" index --force
 ```
 
+Writes (`create`/`update`/`delete`/`batch`) rebuild automatically at the end of the command, and that rebuild is incremental when only section content moved, so a write costs a fraction of a full build. For consecutive writes pass the global `--no-index` and finish with one `index` call: N writes then cost N cheap file updates plus one incremental scan instead of N rebuilds. A full rebuild parses every source and rewrites the index, so it stays the exception (schema or dictionary change, or an explicit `--force`).
+
+### Ranking weights
+
+`route` fuses the recall arms with reciprocal rank fusion and then re-weights the fused candidates. Every weight that only re-orders candidates which are already close to each other is configurable per workspace:
+
+```toml
+[ranking]
+rrf_k = 60                   # larger values flatten the difference between ranks
+recency_half_life_days = 365  # when a section counts as stale
+recency_max_boost = 0.25      # largest boost a freshly verified section gets
+citation_max_boost = 0.05     # per document that declares a dependency on it
+citation_max_count = 4        # how many such documents count
+mention_max_boost = 0.02       # per document that mentions it in a body
+mention_max_count = 5
+domain_preference = 0.9       # factor for a candidate outside the owning domain
+
+# The weight of each recall arm in the fusion.
+[ranking.arm_weights]
+text = 1.0         # a direct match is the evidence
+exact = 0.9         # the query names an identifier
+navigation = 0.9   # the navigation table points at the section
+link = 0.6         # related knowledge: fewer points, still a candidate
+```
+
+The knowledge-kind order is **not** configurable: stable facts and runbooks outrank task records and plans by policy, not by preference. The context budget is filled knowledge-first, and one slot is reserved for the task layer whenever it has candidates, so a strongly linked task record can never squeeze the knowledge it points at out of the context. `route` reports the weights it used in the `ranking` field of its output, so a result can be reproduced from the workspace configuration.
+
 ### Route
 
-In plan mode `route --limit` must be between **3** and **8**; `--lookup` is a point-lookup mode with a **1**--**64** range and skips plan policy and dependency assembly. `--domain` is repeatable; omit it to search all enabled domains. The query may be given as one combined string or as several separate positional terms; the terms are joined with spaces in order, so `route migrate database storage` is equivalent to `route "migrate database storage"`.
+In plan mode `route --limit` must be between **3** and **8**; `--lookup` is a point-lookup mode with a **1**--**64** range and skips plan policy and dependency assembly. Each arm retrieves a deeper candidate pool than the requested context (at least 64 candidates), so a section that one arm ranks just outside the visible context can still win the fused ranking; the requested `--limit` is the context budget, not the retrieval depth. `--domain` is repeatable; omit it to search all enabled domains. The query may be given as one combined string or as several separate positional terms; the terms are joined with spaces in order, so `route migrate database storage` is equivalent to `route "migrate database storage"`.
 
 ```bash
 memroute --root "$WORKSPACE_ROOT" \
@@ -294,6 +341,8 @@ memroute --root "$WORKSPACE_ROOT" audit --json
 memroute --root "$WORKSPACE_ROOT" audit --refs --deep --json
 memroute --root "$WORKSPACE_ROOT" audit --fingerprints --json
 memroute --root "$WORKSPACE_ROOT" audit --feedback --json
+memroute --root "$WORKSPACE_ROOT" audit --duplicates --json
+memroute --root "$WORKSPACE_ROOT" audit --secrets --json
 
 memroute --root "$WORKSPACE_ROOT" \
   review --domain platform --task investigate-timeout --json
@@ -311,12 +360,12 @@ memroute --root "$WORKSPACE_ROOT" analyze --domain platform --json
 
 `memroute mcp` runs a stdio MCP (Model Context Protocol) server and is the **preferred way to use memroute**: the agent calls tools instead of assembling shell commands. The framework starts it once as a long-lived child process and speaks newline-delimited JSON-RPC 2.0 with it; it is not a system daemon and exposes no network port. Every tool call is dispatched to a `memroute --json <subcommand>` subprocess, so the tool surface and the CLI stay the single source of truth.
 
-The surface mirrors the whole CLI in 13 tools:
+The surface mirrors the whole CLI in 14 tools:
 
 | Group | Tools |
 |---|---|
 | Retrieval and context | `route`, `list`, `status`, `task-context`, `finish-task`, `prompt` |
-| Feedback and governance | `feedback`, `audit`, `analyze`, `review`, `impact`, `gaps` |
+| Feedback and governance | `feedback`, `audit`, `analyze`, `review`, `impact`, `gaps`, `eval` |
 | Writes | `write` — one entry point whose `op` selects `create`, `update`, `delete`, `batch`, `index`, `vocab`, `plan`, `session`; all other properties apply per op |
 
 `write` keeps the CLI's governance: `update --replace` requires `expected_hash`, and `delete` requires an explicit `dry_run` (preview dependents) or `yes` (execute). The `write` tool's `inputSchema` carries `if`/`then` branches naming what each `op` — and each action of `batch`, `vocab`, `plan` and `session` — accepts — generated from the same contract that validates calls — so `tools/list` is enough to compose a valid call without probing. Each op, and each action of `batch`/`vocab`/`plan`/`session`, accepts only its own properties; a foreign property is rejected with the accepted list so the call is fixed in one step. When `op` is absent, `action` may name the op (`action: "create"|"update"|"delete"|"batch"|"index"|"vocab"|"plan"|"session"`); batch sub-commands (`add`/`finish`/`append`/...) need an explicit `op: "batch"`, and a bare `action: "append"` fails with that instruction. `section_hash` (one section body) is the value `update --replace` takes as `expected_hash`; `file_hash` (whole file) must not be used for that. Successful responses carry a one-line `content` summary followed by a readable rendering of the payload, so agents whose client only surfaces `content` can read results directly; programmatic callers keep complete JSON in `structuredContent`. Set `MEMROUTE_MCP_CONTENT=summary` to restore the compact one-line `content`.
