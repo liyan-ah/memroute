@@ -73,6 +73,9 @@ impl TaskArg {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum Command {
+    /// Initialize a workspace (`memroute.toml`, domain directories, AGENTS.md
+    /// skeleton, initial index), or add a domain to an existing workspace.
+    Init(InitArgs),
     /// Build a fresh local index from the configured index patterns (read-only).
     Index(IndexArgs),
     /// Retrieve knowledge: plan mode assembles L1/L2/Ref context and dependency
@@ -702,8 +705,17 @@ pub(crate) struct PromptArgs {
     pub(crate) task: TaskArg,
 }
 
-#[derive(Args, Debug)]
+#[derive(Args, Debug, Clone)]
 pub(crate) struct McpArgs {}
+
+#[derive(Args, Debug, Clone)]
+pub(crate) struct InitArgs {
+    /// Domain to create and register; its directory takes the same name. When
+    /// omitted on a fresh workspace, the directory name decides (the per-user
+    /// default workspace uses `default`).
+    #[arg(long)]
+    pub(crate) domain: Option<String>,
+}
 
 #[derive(Args, Debug)]
 pub(crate) struct SessionArgs {

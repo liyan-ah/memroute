@@ -16,4 +16,5 @@ pub(crate) mod route;
 pub(crate) mod session;
 pub(crate) mod status;
 pub(crate) mod vocab;
+pub(crate) mod workspace;
 pub(crate) mod write;

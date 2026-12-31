@@ -57,8 +57,8 @@ description: 初始化 Agent domain，建立知识分层、任务空间和 MemRo
 ## 初始化步骤
 
 1. 确认 workspace 根目录、domain 名称、初始任务、环境、风险边界和允许的跨 domain 关系；信息缺失时询问用户。
-2. 创建每个 domain 的 `memory/`、`tasks/`、`plans/`、`reference/`、`scripts/`，以及初始任务的同名 `tasks/<task-name>/`、`scripts/<task-name>/`。
-3. 创建简短的 `AGENTS.md`（九个二级标题的结构与意图在本文件下文给出，细则与验收标准以本文件为准），其中至少包含以下九个二级标题，表头逐字一致，不得改名或合并：
+2. 用 `memroute init --root <workspace-root> --domain <domain>` 创建每个 domain 的 `memory/`、`tasks/`、`plans/`、`reference/`、`scripts/` 与 `AGENTS.md` 骨架（同时写出 `memroute.toml` 并构建初始索引）；向已有 workspace 追加 domain 用同一命令再加一个 `--domain <name>`。初始任务的同名 `tasks/<task-name>/`、`scripts/<task-name>/` 仍由后续步骤用 `memroute create task` 建立。
+3. 创建简短的 `AGENTS.md`（`memroute init` 生成的骨架已含下列九个二级标题与“行为指引”中的 MCP 注册提示、feedback 维护清单；按 domain 实际裁剪，但不得删除这两类提示）。九个二级标题的结构与意图在本文件下文给出，细则与验收标准以本文件为准，其中至少包含以下九个二级标题，表头逐字一致，不得改名或合并：
 
    | 必需二级标题 | 内容要求 |
    |---|---|
@@ -81,7 +81,7 @@ description: 初始化 Agent domain，建立知识分层、任务空间和 MemRo
    “简短”只约束规则正文，**稳定规则可以写全，动态内容一律不写**。知识在哪里、有什么内容、用什么命令、当前状态如何，一律由 `memroute route`/`list` 和文件自身回答（`memory/` 的 `stable_fact`/`runbook` 与 `tasks/`、`plans/` 的 `task_experience`/`plan` 都是召回候选；`route` 返回为空时，用 `memroute list --domain <domain>` 列出该 domain 的全部知识再按需阅读）。`AGENTS.md` 只写“规则、边界、何时如何检索”，不写“知识在哪、有哪些知识、当前是什么状态”；示例标题用占位名（如 `<topic>`、`<task-name>`、`<scenario>`、`<ref-name>`），不写真实主题/文件名。涉及代码级约定时另加 `## 代码引用规范`。
 
    AGENTS.md 自身变化也应很少：只有规则变更时才修改；知识的新增、更新、删除、任务/批次进度与命令输出都不得改动 AGENTS.md。
-4. 在 `<workspace-root>/memroute.toml` 注册每个 domain；根 `.gitignore` 必须忽略 `.memroute/`。
+4. 在 `<workspace-root>/memroute.toml` 注册每个 domain（`memroute init` 已写好并注册；手工编辑仅作回退）；根 `.gitignore` 必须忽略 `.memroute/`（`memroute init` 在 git 仓库中会自动追加该行）。
 5. 只在已有可复用且可追溯事实时用 `memroute create memory --domain <ws> --topic <topic> --kind stable_fact|runbook --review-source <task.md#章节> [--source <URL>...]` 建立 `memory/` 内容；不要为占位创建空知识文件，不得直接写 `memory/` 文件。
 6. 初始任务用 `memroute create task --domain <ws> --task <t> --with-batch ...` 建立 `tasks/<task-name>/task.md` 与 `batch.md`（首个批次随 `--with-batch` 开启），目标/任务拆解/依赖/已加载知识均随后用 `memroute update task` 写入；任务进度只写 `batch.md`，不写 `task.md`。
 7. 每个外部引用用 `memroute create ref --domain <ws> --ref <ref-name> --title ... --location ...` 建立 `reference/<ref-name>.md`；依赖方用 `memroute update task|plan ... --add-dep 'Ref:reference/<ref-name>.md[#章节]'` 在 `## 依赖` 中引用。
@@ -160,7 +160,7 @@ cargo install --path <memroute-repository> --force
 - `memroute eval --cases <path>`：跑检索回归用例并给出命中率；用例是 JSON 数组，每项含 `query`、可选 `domain`/`limit` 与 `expect`（`domain/path#章节` 或 `domain/path`）。有用例未命中时退出码为 2，用于在改动召回逻辑后做回归确认。
 - `memroute audit --duplicates [--json]`：报告内容高度重合的章节对（只报告，不合并），用于清理重复知识；`--secrets` 报告已落盘文件中的凭据形态值与个人数据。
 
-**优先以 MCP 使用 memroute**：把 memroute 注册到 Agent 框架的 MCP 配置（stdio；`--root` 是全局参数，须置于 `mcp` 之前；框架通常需要绝对路径或可用的 `PATH` 解析）。多个 workspace 并存时可省略 `--root`，改为 `args: ["mcp"]` 并把框架启动该扩展的工作目录（cwd）设为目标 workspace 或其子目录，memroute 会从 cwd 向上发现最近的 `memroute.toml`：
+**优先以 MCP 使用 memroute**：把 memroute 放进 Agent 的 MCP 工具配置（stdio；`--root` 是全局参数，须置于 `mcp` 之前；框架通常需要绝对路径或可用的 `PATH` 解析）。Agent 开工时若发现当前框架尚未提供 memroute 工具，必须明确提示用户注册，不得以“CLI 可兜底”为由静默跳过；注册前可用 CLI 继续检索。多个 workspace 并存时可省略 `--root`，改为 `args: ["mcp"]` 并把框架启动该扩展的工作目录（cwd）设为目标 workspace 或其子目录，memroute 会从 cwd 向上发现最近的 `memroute.toml`：
 
 ```json
 {
@@ -210,6 +210,8 @@ memroute --root <workspace-root> feedback --request-id <request-id> --chunk-ids-
 | `blocked` | 检索或工具链本身不可用，或安全边界要求停止执行 |
 
 `used`、`background`、`rejected`、`needs-ref` 必须至少通过 `--chunk` 或 `--chunk-ids-file` 之一提供一个候选，CLI 会拒绝没有候选的 feedback；`blocked` 不接受任何候选。反馈只能引用该 `request_id` 的 l1/l2/ref 候选，不可写解释文本或来源原文。事件为本地 append-only JSONL，CLI 已串行化并发写入。
+
+每次 route 回填 feedback 时评估维护信号，命中才行动：① 出现 `needs-ref`，或出现跨任务可复用的已确认结论 → 走 `review` 候选 + 人工确认，再 `create/update memory`；② 出现专有实体词或查询同义词 → `memroute vocab add --kind entity|synonym <terms> --source <出处>`；③ 出现知识归属混乱、反复跨 domain 检索 → 新增 domain 用 `memroute init --root <workspace-root> --domain <name>`（知识用 memroute 命令迁移）；需要拆分 domain 时由 Agent 评估并执行迁移（迁移任务记录与知识、更新 memroute.toml、重建索引），并向用户报告。
 
 `chunk_id` 是长十六进制串，人工抄写容易出错；报错会同时列出该 route 的可用候选与最近邻提示（`edit distance`）。优先用 `--chunk` 的 rank 形式（如 `l1:1`、`l2:2`、`ref:1`）或把 `route` 的整个 JSON 重定向到任务目录下的文件后用 `--chunk-ids-file` 回填，避免手工转录：
 
@@ -410,6 +412,7 @@ memroute --root <workspace-root> route "<task-summary>" --domain <domain> --inte
 - 需要冻结某个知识点时，用 `memroute update task|plan ... --add-dep '<级别:目标#章节>' --pin [--purpose <用途>]` 在唯一的二级 `## 依赖` 章节的声明列表项上写入内联指纹（渲染为 ``- `L1:memory/x.md#标题@sha256:<hex>` — 用途``，`sha256:` 前缀可省；hex 取 `memroute list --domain <domain> '<domain>/<path>#<heading>' --json` 的 `section_hash`；已有依赖需改指纹时用 `--remove-dep` 再 `--add-dep --pin`，不要手改声明行）；`audit --fingerprints --json` 对全部 domain 文档的 `## 依赖` 声明校验该指纹，输出 `checked/valid/changed/broken`，任一 `CHANGED`/`BROKEN` 时退出码为 2。`plans/<scenario>/plan.md` 的 `## 依赖` 声明同样支持内联指纹：`plan check` 以声明内联指纹优先于 `.memroute/plan-state` 快照（一致为 `VALID`，内容变化为 `CHANGED`，目标不可解析为 `BROKEN`）；内联指纹与目标 body 不一致时须更新声明或用 `plan rebind` 刷新。写在 `## 依赖` 之外的依赖行不参与任何检查（`plan check`/`audit`/`route` 均不读取）。
 - 任务结束后执行 `memroute review --domain <domain> --task <task-name> --json`；该命令只提出候选（不修改文件），必须由人工确认可复用性、正确性和权威来源后，才用 `memroute create memory`/`update memory` 写入 `memory/`（并记录 `--source`）；不得直接写 `memory/` 文件。规则变更才更新 `AGENTS.md`。`review` 读取 `task.md`/`batch.md` 中带确认性措辞和来源的章节作为候选启发式。
 - 需要保护专有实体词（Appkey、Topic、脚本名）或在查询时扩展同义词时，用 `vocab add --kind entity|synonym ... --source <出处>` 维护 `.memroute/vocab/dictionaries.json`；词典只通过 `vocab` 命令修改，变更后 CLI 自动按需重建索引。
+- domain 增长与拆分：新增 domain 用 `memroute init --root <workspace-root> --domain <name>`（注册并生成目录与 `AGENTS.md` 骨架）；拆分 domain 由 Agent 评估并执行：按归属用 `memroute create/update/delete` 把任务记录与知识迁移到新 domain，更新 `memroute.toml`，重建索引，并在任务记录中留下迁移说明、向用户报告。
 - 需要收窄索引范围时，在 `memroute.toml` 的 domain 中声明 `index_patterns`，按“先允许后拒绝”匹配（`!pattern` 为拒绝，glob 可用）；省略时默认覆盖 `AGENTS.md`、`memory/`、`tasks/`、`plans/`、`reference/`。
 
 ### AGENTS.md 自检
@@ -417,7 +420,7 @@ memroute --root <workspace-root> route "<task-summary>" --domain <domain> --inte
 初始化完成和每次修改 `AGENTS.md` 后逐项核对，`audit` 不检查这些项，只能手工或脚本核对：
 
 1. 九个必需二级标题全部存在且逐字一致：`## 概述`、`## 对象约束`、`## 行为指引`、`## 知识定位与存放规则`、`## 知识文件章节模板`、`## 知识分层与渐进式加载`、`## 知识维护与写入边界`、`## 小规模治理边界`、`## 工作范围`。写成“知识分层（L0--L3）”“MemRoute 使用”这类近似名都算缺失。
-2. `AGENTS.md` 只维护知识库规则/边界/检索方法，保持简短，不写路由、清单或摘要信息：全文不得出现 `## 知识导航`、`## 知识导航补充`、`## 导航`、`## MemRoute 检索与维护` 等承载路由表或命令清单的标题，也不得写入“主题 → 知识文件 → Ref 边界”之类的大段导航文本；不得点名具体 `memory/<topic>.md`、`tasks/<task>/task.md`（`batch.md`）、`plans/<scenario>/plan.md`、`reference/<ref>.md` 文件或列出其主题、摘要、结论、章节现状；不得写入任务/批次进度、成员或环境取值、索引/统计数字、可变命令参数全集。示例只能用占位名（`<topic>`、`<task-name>`、`<scenario>`、`<ref-name>`）。知识一律通过 `memroute route` 检索、为空时用 `memroute list` 列出。`## 行为指引` 只写“何时、如何检索”和硬规则，不写完整命令模板（命令用 `memroute --help` 或 `memroute list` 的结果为准）。
+2. `AGENTS.md` 只维护知识库规则/边界/检索方法，保持简短，不写路由、清单或摘要信息：全文不得出现 `## 知识导航`、`## 知识导航补充`、`## 导航`、`## MemRoute 检索与维护` 等承载路由表或命令清单的标题，也不得写入“主题 → 知识文件 → Ref 边界”之类的大段导航文本；不得点名具体 `memory/<topic>.md`、`tasks/<task>/task.md`（`batch.md`）、`plans/<scenario>/plan.md`、`reference/<ref>.md` 文件或列出其主题、摘要、结论、章节现状；不得写入任务/批次进度、成员或环境取值、索引/统计数字、可变命令参数全集。示例只能用占位名（`<topic>`、`<task-name>`、`<scenario>`、`<ref-name>`）。知识一律通过 `memroute route` 检索、为空时用 `memroute list` 列出。`## 行为指引` 只写“何时、如何检索”和硬规则，不写完整命令模板（命令用 `memroute --help` 或 `memroute list` 的结果为准）；且必须包含 MCP 注册提示（把 memroute 放进 Agent 的 MCP 工具配置，未注册时明确提示用户）与 feedback 维护清单（memory / vocab / domain 三类分级，见“任务开始流程”与“知识维护流程”）。
 3. `## 知识文件章节模板` 至少含：memory（stable_fact/runbook）、task、batch、plan、ref 的固定二级章节名，`## 依赖` 的写法与三级别（L1/L2/Ref）及 plan 禁止 `L2` 的规则，追加型章节清单（决策记录、已加载知识、Ref 复核记录、batch 记录行）。
 4. `## 知识维护与写入边界` 至少含：**受管知识文件（`memory/`、`tasks/`、`plans/`、`reference/`）的内容、依赖与删除一律经 `memroute create/update/delete/batch` 写入、不得用编辑器/脚本直接改**（含依赖只用 `--add-dep/--remove-dep`、检查只用 `plan check`/`audit`/`route`）、`memroute create/update/delete/batch` 的用途与受控章程（`--section`、`--expected-hash`、`--from-file/--stdin`）、`delete` 默认 `--dry-run` + `--yes` + 被指纹引用时 `--force`、`delete task` 默认只删 `task.md`（`--with-batch`/`--with-scripts` 显式删除）、`review` 只出候选需人工确认、实体词（Appkey、Topic、脚本名）与查询同义词只通过 `memroute vocab add --kind entity|synonym <terms> --source <出处>` 维护（词典文件不得手工编辑）、写后 `index`/`plan check`/`audit --fingerprints`。
    `## 知识文件章节模板` 至少注明：`## 依赖` 只能经 `memroute update ... --add-dep/--remove-dep` 增删（`--pin` 冻结 `@sha256` 指纹），不得手写依赖行。

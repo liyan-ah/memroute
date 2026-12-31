@@ -17,7 +17,9 @@
 
 ## 行为指引
 
+- 将 memroute 注册为当前 Agent 框架的 MCP server（stdio；全局 `--root` 须置于 `mcp` 之前），把 memroute 放进 Agent 的 MCP 工具配置；若当前框架尚未注册，明确提示用户注册（配置见 memroute README 的 “MCP server” 章节），注册前用 CLI 兜底。
 - 开始任务前先定归属（本 domain 还是跨 domain），再检索知识、读原文、回填 feedback。
+- 每次 route 回填 feedback 时评估维护信号（命中才行动）：① `needs-ref` 或跨任务可复用结论 → `review` 候选 + 人工确认后写入 `memory`；② 专有实体词/查询同义词 → `memroute vocab add --kind entity|synonym <terms> --source <出处>`；③ 知识归属混乱或反复跨 domain → 新增 domain 用 `memroute init --root <workspace-root> --domain <name>`，需要拆分时由 Agent 评估并执行（迁移知识、更新 memroute.toml、重建索引）并向用户报告。
 - 未经真实验收不得声称完成；高风险任务（生产变更、权限、删除、迁移、数据一致性）必须核验 Ref 并保留文件路径、行号与核验结论。
 - 仅把跨任务可复用、已确认且可追溯的知识沉淀到 `memory/`；临时观察与未确认推断留在任务记录中并标明待核验状态。
 - 任务脚本创建或迁移至 `scripts/<task-name>/`；移动文件时同步更新路径引用。

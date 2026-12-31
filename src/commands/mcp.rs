@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
 
 use crate::cli::McpArgs;
@@ -45,16 +45,46 @@ pub(crate) fn mcp_command(_args: McpArgs, root: Option<&PathBuf>) -> Result<()> 
     // Resolve the workspace root once so tool responses can echo the event log
     // location. Without an explicit `--root`, the CLI discovers it from the
     // server process's working directory, which the caller cannot inspect.
-    let resolved_root = root.map_or_else(
-        || {
-            std::env::current_dir()
-                .ok()
-                .and_then(|dir| crate::config::discover_root(&dir))
+    // When neither yields a workspace, initialize the per-user default at
+    // `$HOME/.mem` so the tool surface works right after installation;
+    // `MEMROUTE_NO_DEFAULT_WORKSPACE` restores the fail-fast behavior.
+    let mut workspace_notice: Option<String> = None;
+    let resolved_root = match root {
+        Some(root) => Some(root.clone()),
+        None => match std::env::current_dir()
+            .ok()
+            .and_then(|dir| crate::config::discover_root(&dir))
+        {
+            Some(root) => Some(root),
+            None if crate::commands::workspace::default_workspace_disabled() => None,
+            None => match crate::commands::workspace::default_workspace_root() {
+                Some(default) => {
+                    let outcome = crate::commands::workspace::ensure_workspace(
+                        &default,
+                        crate::commands::workspace::DEFAULT_DOMAIN,
+                    )
+                    .context("initialize default workspace")?;
+                    let notice = format!(
+                        "no workspace found; using the default workspace at {} (domain \"{}\"). \
+                         To choose another directory, stop the server and run \
+                         `memroute init --root <dir>` (or restart with `--root <dir>`).",
+                        outcome.root.display(),
+                        outcome.domain
+                    );
+                    eprintln!("memroute: {notice}");
+                    workspace_notice = Some(notice);
+                    Some(outcome.root)
+                }
+                None => None,
+            },
         },
-        |root| Some(root.clone()),
-    );
+    };
+    let workspace_info = workspace_notice
+        .as_ref()
+        .map(|notice| json!({ "default_fallback": true, "notice": notice.clone() }));
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
+    let mut pending_notice = workspace_notice;
     for line in stdin.lock().lines() {
         let line = line?;
         if line.trim().is_empty() {
@@ -71,7 +101,13 @@ pub(crate) fn mcp_command(_args: McpArgs, root: Option<&PathBuf>) -> Result<()> 
             .to_owned();
         let params = request.get("params").cloned();
         let rpc_request = RpcRequest { id, method, params };
-        let Some(response) = handle_request(&rpc_request, &exe, resolved_root.as_ref()) else {
+        let Some(response) = handle_request(
+            &rpc_request,
+            &exe,
+            resolved_root.as_ref(),
+            workspace_info.as_ref(),
+            &mut pending_notice,
+        ) else {
             continue;
         };
         let rendered = serde_json::to_string(&response)?;
@@ -81,20 +117,32 @@ pub(crate) fn mcp_command(_args: McpArgs, root: Option<&PathBuf>) -> Result<()> 
     Ok(())
 }
 
-fn handle_request(request: &RpcRequest, exe: &Path, root: Option<&PathBuf>) -> Option<Value> {
+fn handle_request(
+    request: &RpcRequest,
+    exe: &Path,
+    root: Option<&PathBuf>,
+    workspace_info: Option<&Value>,
+    pending_notice: &mut Option<String>,
+) -> Option<Value> {
     // Notifications (no id) never receive a response.
     let id = request.id.clone()?;
     let outcome = match request.method.as_str() {
-        "initialize" => Ok(json!({
-            "protocolVersion": "2024-11-05",
-            "capabilities": { "tools": {} },
-            "serverInfo": { "name": "memroute", "version": VERSION }
-        })),
+        "initialize" => {
+            let mut result = json!({
+                "protocolVersion": "2024-11-05",
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "memroute", "version": VERSION }
+            });
+            if let Some(info) = workspace_info {
+                result["workspace"] = info.clone();
+            }
+            Ok(result)
+        }
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tool_definitions() })),
         "resources/list" => Ok(json!({ "resources": [] })),
         "prompts/list" => Ok(json!({ "prompts": [] })),
-        "tools/call" => handle_tool_call(request.params.as_ref(), exe, root),
+        "tools/call" => handle_tool_call(request.params.as_ref(), exe, root, pending_notice),
         other => Err(RpcError::new(-32601, format!("method not found: {other}"))),
     };
     Some(match outcome {
@@ -107,10 +155,28 @@ fn handle_request(request: &RpcRequest, exe: &Path, root: Option<&PathBuf>) -> O
     })
 }
 
+/// Surface the one-shot workspace notice in the first tool response, so the
+/// agent can relay it to the user even when the client hides server stderr.
+fn inject_workspace_notice(structured: &mut Value, notice: &mut Option<String>) {
+    let Some(text) = notice.take() else {
+        return;
+    };
+    let Some(object) = structured.as_object_mut() else {
+        return;
+    };
+    object
+        .entry("notes".to_owned())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if let Some(Value::Array(notes)) = object.get_mut("notes") {
+        notes.push(Value::String(text));
+    }
+}
+
 fn handle_tool_call(
     params: Option<&Value>,
     exe: &Path,
     root: Option<&PathBuf>,
+    pending_notice: &mut Option<String>,
 ) -> Result<Value, RpcError> {
     let params = params.ok_or_else(|| RpcError::new(-32602, "missing params"))?;
     let name = params
@@ -149,6 +215,7 @@ fn handle_tool_call(
             notes.push(Value::String(format!("event log: {event_log}")));
         }
     }
+    inject_workspace_notice(&mut structured, pending_notice);
     Ok(json!({
         "content": [{
             "type": "text",
@@ -441,7 +508,7 @@ fn write_missing_op_message(arguments: &Value) -> String {
         );
     }
     format!(
-        "write requires `op` (create|update|delete|batch|index|vocab|plan|session); received properties: {received}"
+        "write requires `op` (create|update|delete|batch|index|init|vocab|plan|session); received properties: {received}"
     )
 }
 
@@ -633,6 +700,7 @@ fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<Stri
                                     | "delete"
                                     | "batch"
                                     | "index"
+                                    | "init"
                                     | "vocab"
                                     | "plan"
                                     | "session"
@@ -645,13 +713,13 @@ fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<Stri
                 })
                 .ok_or_else(|| RpcError::new(-32602, write_missing_op_message(arguments)))?;
             match op.as_str() {
-                "create" | "update" | "delete" | "batch" | "index" | "vocab" | "plan"
+                "create" | "update" | "delete" | "batch" | "index" | "init" | "vocab" | "plan"
                 | "session" => {}
                 other => {
                     return Err(RpcError::new(
                         -32602,
                         format!(
-                            "write: unknown op `{other}` (expected create|update|delete|batch|index|vocab|plan|session)"
+                            "write: unknown op `{other}` (expected create|update|delete|batch|index|init|vocab|plan|session)"
                         ),
                     ));
                 }
@@ -691,6 +759,10 @@ fn build_args(name: &str, arguments: &Value) -> Result<(Vec<String>, Option<Stri
             }
             match op.as_str() {
                 "index" => push_flag(&mut args, "--force", arguments.get("force")),
+                // `init` scaffolds the server's workspace on first use and adds
+                // a domain to it on later calls; `domain` is the only accepted
+                // payload property.
+                "init" => push_optional(&mut args, "--domain", arguments.get("domain")),
                 "session" => {
                     let action = require_action(arguments, "write session", "begin|end|list")?;
                     args.push(action);
@@ -909,11 +981,11 @@ pub(crate) fn test_tool_definitions() -> Vec<Value> {
 fn write_tool_definition() -> Value {
     tool(
         "write",
-        "Write operations behind one entry point. `op` selects create|update|delete|batch|index|vocab|plan|session; `action` aliases `op` (`action: \"batch\"` works too, but then the batch sub-command still needs a separate field: batch uses `action` for its subcommand, and the sub-command names `update`/`remove` collide with op names, so `{action: \"update\"}` means op=update). Per-op required properties: create/update/delete need `kind` plus the kind's locator (`topic`/`task`/`scenario`/`name`, or `path`); batch add/finish/update need `task`; index needs nothing; vocab/plan/session need `action`. Pass an explicit `domain` for create/update/delete/index/vocab/plan/session when the server cwd is not inside an enabled domain, otherwise the call fails with a missing_domain error. Each op (and, for `batch`, each action) accepts only its own properties: a property outside that set is rejected with the accepted list, so fix the call in one step. Failure messages echo the received property keys (never values) so a dropped parameter is visible immediately. Knowledge writes stay governed: update requires exactly one mode - `append` for append-only sections (已加载知识 / 决策记录 / Ref 复核记录, appended line by line) or `replace` for regular/custom sections together with `expected_hash` (take it from list's `section_hash`, never the whole-file `file_hash`); an append-only section rejects `replace` and a regular section rejects `append`; `create_section` creates a new second-level section and needs no expected_hash; delete requires an explicit `dry_run` (preview dependents) or `yes` (execute).",
+        "Write operations behind one entry point. `op` selects create|update|delete|batch|index|init|vocab|plan|session; `action` aliases `op` (`action: \"batch\"` works too, but then the batch sub-command still needs a separate field: batch uses `action` for its subcommand, and the sub-command names `update`/`remove` collide with op names, so `{action: \"update\"}` means op=update). Per-op required properties: create/update/delete need `kind` plus the kind's locator (`topic`/`task`/`scenario`/`name`, or `path`); batch add/finish/update need `task`; index needs nothing; init takes only `domain` (scaffolds the server workspace on first use, otherwise registers one more domain); vocab/plan/session need `action`. Pass an explicit `domain` for create/update/delete/index/vocab/plan/session when the server cwd is not inside an enabled domain, otherwise the call fails with a missing_domain error. Each op (and, for `batch`, each action) accepts only its own properties: a property outside that set is rejected with the accepted list, so fix the call in one step. Failure messages echo the received property keys (never values) so a dropped parameter is visible immediately. Knowledge writes stay governed: update requires exactly one mode - `append` for append-only sections (已加载知识 / 决策记录 / Ref 复核记录, appended line by line) or `replace` for regular/custom sections together with `expected_hash` (take it from list's `section_hash`, never the whole-file `file_hash`); an append-only section rejects `replace` and a regular section rejects `append`; `create_section` creates a new second-level section and needs no expected_hash; delete requires an explicit `dry_run` (preview dependents) or `yes` (execute).",
         &json!({
             "type": "object",
             "properties": {
-                "op": { "type": "string", "enum": ["create", "update", "delete", "batch", "index", "vocab", "plan", "session"] },
+                "op": { "type": "string", "enum": ["create", "update", "delete", "batch", "index", "init", "vocab", "plan", "session"] },
                 "event_log": string_property("Global: local JSONL event log path, or `off` to disable"),
                 "no_index": { "type": "boolean", "description": "Global: skip index rebuild after write commands" },
                 "kind": string_property(
@@ -1389,5 +1461,38 @@ mod tests {
         let plain = write_missing_op_message(&json!({ "topic": "a" }));
         assert!(plain.contains("write requires `op`"), "{plain}");
         assert!(plain.contains("topic"), "{plain}");
+    }
+
+    #[test]
+    fn initialize_reports_the_fallback_workspace() {
+        let info = json!({ "default_fallback": true, "notice": "choose a directory" });
+        let request = RpcRequest {
+            id: Some(json!(1)),
+            method: "initialize".to_owned(),
+            params: None,
+        };
+        let response = handle_request(
+            &request,
+            Path::new("/bin/memroute"),
+            None,
+            Some(&info),
+            &mut None,
+        )
+        .expect("initialize response");
+        assert_eq!(
+            response["result"]["workspace"]["notice"],
+            "choose a directory"
+        );
+    }
+
+    #[test]
+    fn workspace_notice_is_injected_once() {
+        let mut structured = json!({ "mode": "created" });
+        let mut pending = Some("default workspace in use".to_owned());
+        inject_workspace_notice(&mut structured, &mut pending);
+        assert_eq!(structured["notes"][0], "default workspace in use");
+        assert!(pending.is_none());
+        inject_workspace_notice(&mut structured, &mut pending);
+        assert_eq!(structured["notes"].as_array().unwrap().len(), 1);
     }
 }

@@ -40,6 +40,24 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    // `init` and `mcp` resolve (or create) their own workspace root and must
+    // bypass the ordinary discovery below, which fails when no workspace
+    // exists yet: `init` creates it, `mcp` falls back to the per-user default.
+    match &cli.command {
+        Command::Init(args) => {
+            let root = match &cli.root {
+                Some(root) => root.clone(),
+                None => std::env::current_dir()?,
+            };
+            let event_log = events::event_log_for_cli(&root, &cli);
+            return commands::workspace::init_command(&root, args, event_log.as_ref());
+        }
+        Command::Mcp(args) => {
+            return commands::mcp::mcp_command(args.clone(), cli.root.as_ref());
+        }
+        _ => {}
+    }
+
     let root = if let Some(root) = cli.root.clone() {
         config::canonical_or_original(root)?
     } else {
@@ -86,7 +104,9 @@ fn run(cli: Cli) -> Result<()> {
         Command::Prompt(args) => {
             commands::agent::prompt_command(&root, &config, &args, event_log.as_ref())
         }
-        Command::Mcp(args) => commands::mcp::mcp_command(args, cli.root.as_ref()),
+        Command::Init(_) | Command::Mcp(_) => {
+            unreachable!("init/mcp are dispatched before workspace discovery")
+        }
         Command::Session(args) => {
             commands::session::session_command(&root, &config, args, event_log.as_ref())
         }

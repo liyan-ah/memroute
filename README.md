@@ -22,6 +22,7 @@
 - [Ranking weights](#ranking-weights)
 - [MCP server (preferred entry point)](#mcp-server-preferred-entry-point)
 - [Agent Skill](#agent-skill)
+- [Release artifacts](#release-artifacts)
 - [Safety and privacy](#safety-and-privacy)
 - [Development](#development)
 - [License](#license)
@@ -60,7 +61,7 @@ The link arm and the citation count come from a derived link graph (`.memroute/l
 ## Requirements
 
 - A current stable [Rust toolchain](https://www.rust-lang.org/tools/install) with Cargo. The project uses Rust edition 2024.
-- A workspace directory containing a `memroute.toml` configuration file.
+- A workspace directory containing a `memroute.toml` configuration file. Create one with `memroute init` (or let `memroute mcp` initialize the per-user default workspace at `~/.mem` on first start).
 
 ## Quick start
 
@@ -72,12 +73,21 @@ export MEMROUTE_REPOSITORY="$PWD/memroute"
 export WORKSPACE_ROOT=/path/to/your/workspace
 ```
 
-Install the CLI once, then use the `memroute` binary for normal retrieval:
+Install the CLI once, then create (or adopt) the workspace. `memroute init` writes `memroute.toml`, the domain directories, an `AGENTS.md` skeleton, and the initial index; pointed at an existing workspace it registers one more domain:
 
 ```bash
 cargo install --path "$MEMROUTE_REPOSITORY"
+memroute init --root "$WORKSPACE_ROOT" --domain platform   # create; creates the directory
+memroute init --root "$WORKSPACE_ROOT" --domain data       # add a domain later
+```
+
+Then use the `memroute` binary for normal retrieval:
+
+```bash
 memroute --root "$WORKSPACE_ROOT" index
 ```
+
+If the workspace still does not exist when the MCP server starts without `--root` and outside every `memroute.toml` ancestor, the server initializes the per-user default workspace at `~/.mem` (see [MCP server](#mcp-server-preferred-entry-point)).
 
 Route a task to a small L2 context plan:
 
@@ -204,6 +214,7 @@ All commands accept `--root <workspace-root>`. JSON output is intended for agent
 
 | Command | Purpose |
 |---|---|
+| `init [--domain <name>]` | Initialize a workspace (`memroute.toml`, domain directories, `AGENTS.md` skeleton, initial index) or register one more domain in an existing workspace. Idempotent: an existing workspace is reused, never overwritten. |
 | `index [--force]` | Build or refresh the local index. It picks one of three paths: `current` (nothing changed; walk plus hashing only), `updated` (an incremental update of the changed sources), or a full rebuild (schema or dictionary change, or `--force`). |
 | `route <query>... [--domain <name>]...` | Generate a bounded evidence plan (l1_context, l2_context, refs, dependencies, batches); `--lookup` switches to point lookup. |
 | `list [--domain <name>] [--detail] [--paths-only]` | List documents, section-level knowledge points, or plain paths. |
@@ -366,7 +377,7 @@ The surface mirrors the whole CLI in 14 tools:
 |---|---|
 | Retrieval and context | `route`, `list`, `status`, `task-context`, `finish-task`, `prompt` |
 | Feedback and governance | `feedback`, `audit`, `analyze`, `review`, `impact`, `gaps`, `eval` |
-| Writes | `write` — one entry point whose `op` selects `create`, `update`, `delete`, `batch`, `index`, `vocab`, `plan`, `session`; all other properties apply per op |
+| Writes | `write` — one entry point whose `op` selects `create`, `update`, `delete`, `batch`, `index`, `init`, `vocab`, `plan`, `session`; all other properties apply per op. `init` takes only `domain`: first use scaffolds the server's workspace, later calls register one more domain |
 
 `write` keeps the CLI's governance: `update --replace` requires `expected_hash`, and `delete` requires an explicit `dry_run` (preview dependents) or `yes` (execute). The `write` tool's `inputSchema` carries `if`/`then` branches naming what each `op` — and each action of `batch`, `vocab`, `plan` and `session` — accepts — generated from the same contract that validates calls — so `tools/list` is enough to compose a valid call without probing. Each op, and each action of `batch`/`vocab`/`plan`/`session`, accepts only its own properties; a foreign property is rejected with the accepted list so the call is fixed in one step. When `op` is absent, `action` may name the op (`action: "create"|"update"|"delete"|"batch"|"index"|"vocab"|"plan"|"session"`); batch sub-commands (`add`/`finish`/`append`/...) need an explicit `op: "batch"`, and a bare `action: "append"` fails with that instruction. `section_hash` (one section body) is the value `update --replace` takes as `expected_hash`; `file_hash` (whole file) must not be used for that. Successful responses carry a one-line `content` summary followed by a readable rendering of the payload, so agents whose client only surfaces `content` can read results directly; programmatic callers keep complete JSON in `structuredContent`. Set `MEMROUTE_MCP_CONTENT=summary` to restore the compact one-line `content`.
 
@@ -389,6 +400,7 @@ Install the CLI first (`cargo install --path "$MEMROUTE_REPOSITORY"`), then regi
 
 - `command` must resolve to the installed binary; frameworks that spawn stdio servers without a shell usually need an absolute path or a supported `PATH` lookup.
 - `--root` is a global option and must precede `mcp`; it is forwarded to every tool call so the server always targets the intended workspace. When `--root` is omitted (e.g. `args: ["mcp"]` with the framework's working directory set to the workspace root or any subdirectory below it), the workspace is discovered from the nearest `memroute.toml` ancestor of the server's working directory.
+- When neither an explicit `--root` nor a discoverable `memroute.toml` exists, the server initializes the per-user default workspace at `~/.mem` (so the generated index lives at `~/.mem/.memroute/index`). The event log goes to `~/.mem/.memroute/events.jsonl`. Override the directory with `MEMROUTE_DEFAULT_WORKSPACE=<path>`; disable the fallback with `MEMROUTE_NO_DEFAULT_WORKSPACE=1` to restore the fail-fast behavior. The chosen directory is reported to the client in the `initialize` result (`workspace.notice`), printed once to stderr, and included in the first tool response's `notes` so the agent can tell the user. To use another directory later, run `memroute init --root <dir>` (or restart the server with `--root <dir>`).
 - After saving the configuration, reload or restart the agent framework; the server connects automatically and its tools appear in the agent's tool list.
 
 ### Relationship to the CLI and the Skill
@@ -414,6 +426,20 @@ Load or register that directory in an Agent-Skill-compatible environment. The Sk
 - the requirement that commands invoke this checked-out repository through `Cargo.toml`, rather than relying on a machine-specific installation path.
 
 The Skill can be used as the governance layer for a workspace while the `memroute` binary supplies local retrieval. The two complement each other: the MCP server ([MCP server](#mcp-server-preferred-entry-point)) is the recommended execution entry point for tool calls, while the Skill teaches the workflows and judgment rules that tool schemas cannot express.
+
+## Release artifacts
+
+Pushing a `release-<version>` tag (the suffix must equal `version` in `Cargo.toml`) runs `.github/workflows/release.yml`: `fmt` + `test` + `clippy -D warnings` gate, then release builds for Linux x86_64, macOS (Intel and Apple Silicon) and Windows x86_64, published as a GitHub Release.
+
+Each archive `memroute-<version>-<target>.tar.gz` (or `.zip` on Windows) contains:
+
+- `memroute` / `memroute.exe` (release build, stripped on Unix);
+- `README.md`;
+- `VERSION.txt` (`memroute --version` output: version, git sha, dirty flag);
+- `LICENSE-MIT` and `LICENSE-APACHE`;
+- `skills/agent-domain-init/SKILL.md` and `skills/agent-domain-init/templates/AGENTS.md.tmpl` — register the skill directory in an agent environment, or copy the template when creating a workspace.
+
+The release root also carries `SHA256SUMS` for every archive. Source, `.memroute/`, and `policy_kernel/` stay in the repository (the library is statically linked into the binary).
 
 ## Safety and privacy
 

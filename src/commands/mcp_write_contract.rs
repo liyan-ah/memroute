@@ -93,6 +93,7 @@ pub(crate) const OP_PROPERTIES: &[(&str, &[&str])] = &[
         ],
     ),
     ("index", &["force", "domain"]),
+    ("init", &["domain"]),
     (
         "vocab",
         &[
@@ -415,6 +416,17 @@ mod tests {
         let update = allowed_properties("update", None);
         assert!(update.contains(&"expected_hash") && update.contains(&"section"));
         assert!(!update.contains(&"memory_kind"));
+    }
+
+    #[test]
+    fn init_op_accepts_only_a_domain() {
+        let allowed = allowed_properties("init", None);
+        assert_eq!(allowed, vec!["domain"]);
+        let provided = vec!["op".to_owned(), "domain".to_owned(), "kind".to_owned()];
+        assert_eq!(
+            unexpected_properties("init", None, &provided),
+            vec!["kind".to_owned()]
+        );
     }
 
     #[test]
