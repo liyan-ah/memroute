@@ -200,7 +200,7 @@ memroute --root <workspace-root> feedback --request-id <request-id> --chunk-ids-
 
 1. 用 `memroute create task --domain <domain> --task <task-name> --with-batch` 创建当前任务的 `tasks/<task-name>/`、`scripts/<task-name>/`、`task.md` 与 `batch.md`（首个批次开始时间记在 `batch.md`）。
 2. 读取所属 domain 的 L0 `AGENTS.md`，从任务请求提取 L1：目标、实体、环境、动作、生命周期与风险。
-3. 用 `memroute update task --section 目标 --replace` / `--section 任务拆解 --append` 写入目标、边界与风险、任务拆解；需要参考某个场景计划时，用 `memroute update task ... --add-dep 'L2:plans/<scenario>/plan.md#章节' --purpose <用途>` 在 `## 依赖` 中声明（`--pin` 可冻结指纹），只引用需要的 plan 章节，不复制 plan 内容。不得手工编辑 `task.md`。
+3. 用 `memroute update task --section 目标 --replace` / `--section 任务拆解 --replace`（均带 `--expected-hash`）写入目标、边界与风险、任务拆解；需要参考某个场景计划时，用 `memroute update task ... --add-dep 'L2:plans/<scenario>/plan.md#章节' --purpose <用途>` 在 `## 依赖` 中声明（`--pin` 可冻结指纹），只引用需要的 plan 章节，不复制 plan 内容。不得手工编辑 `task.md`。
 4. 运行 `memroute index`，再执行以下路由命令，获取最多 3--8 个证据片段：
 
 ```bash
@@ -288,7 +288,7 @@ memroute --root <workspace-root> route "<task-summary>" --domain <domain> --inte
 ## 已加载知识    （append-only：- `memory/<topic>.md#章节`：行 X--Y；用途；Ref 核验项与结论）
 ```
 
-- 修改只经 `memroute update task`：`## 目标` 用 `--replace`（建议带 `--expected-hash`）；`## 任务拆解` 用 `--append/--replace` 改条目；`## 已加载知识` 只追加（`--append` 或 `--append-knowledge`）；`## 依赖` 只用 `--add-dep/--remove-dep [--purpose ...] [--pin]`，不手写依赖行。
+- 修改只经 `memroute update task`：`## 目标` 与 `## 任务拆解` 均用 `--replace`（带 `--expected-hash`）整段改写，`--append` 仅限 append-only 章节（决策记录、已加载知识、Ref 复核记录、batch 记录行），对其他章节会被拒绝；`## 已加载知识` 只追加（`--append` 或 `--append-knowledge`）；`## 依赖` 只用 `--add-dep/--remove-dep [--purpose ...] [--pin]`，不手写依赖行。
 - 任务拆解写“做什么、怎么做”的说明；勾选状态、批次时间、推进结果不放这里。
 
 ### `tasks/<task-name>/batch.md`（L2，高频，只记录批次与推进结果）
